@@ -13,6 +13,7 @@ const flag = n => args.includes(`--${n}`);
 const HELP = `Comenzi:
   ui                    interfata grafica in browser (scurtatura de pe Desktop); [--no-open] [--demo = portal + SmartBill simulate]
   setup                 configurare (4 intrebari: email+parola SmartBill, utilizator+parola Carrefour)
+  diag                  diagnostic rapid (versiune, OS, CIF mascat, stare SmartBill/Carrefour, erori, BT status) < 4 KB
   login-carrefour       (meniu 5) prima autentificare in portalul Carrefour: se deschide o fereastra vizibila,
                         scrii tu codul CAPTCHA o singura data; sesiunea se pastreaza
                         intai incearca singur (sesiune salvata, apoi citire locala a codului, fara AI)
@@ -48,6 +49,7 @@ Coduri de iesire: 0 ok, 1 eroare, 2 oprit (ar fi dubla), 3 autentificare Carrefo
   if (cmd === 'selftest') return require('../src/selftest').run();
   if (cmd === 'menu') return require('../src/menu').run();
   if (cmd === 'ui') { await require('../src/ui/server').main({ demo: flag('demo'), open: !flag('no-open') }); return; }
+  if (cmd === 'diag') { const profile = loadProfile(opt('profile')); const r = await require('../src/diagnostic').run(profile); console.log(r.text); return; }
   if (cmd === 'support') return console.log(require('../src/support').run().text);
   if (cmd === 'repair') { const r = require('../src/support').repair(); process.exitCode = r.ok ? 0 : 9; return; }
   if (cmd === 'uninstall') { const s = require('../src/schedule'); console.log(s.remove()); const r = require('../src/shortcuts').removeMine();

@@ -31,6 +31,7 @@ const ACTIONS = {
   'schedule-on': { k: '11', title: 'Verificare automată: pornire', args: () => ['schedule'] },
   'schedule-off': { k: '11', title: 'Verificare automată: oprire', args: () => ['schedule', '--remove'], noProfile: true },
   discover: { k: '12', title: 'Recitire date SmartBill și Carrefour', args: () => ['discover'] },
+  diag: { k: '16', title: 'Diagnostic rapid', args: () => ['diag'] },
   support: { k: '13', title: 'Raport suport', args: () => ['support'], noProfile: true },
   repair: { k: '14', title: 'Reparare instalare', args: () => ['repair'], noProfile: true },
   uninstall: { k: '15', title: 'Dezinstalare', args: () => ['uninstall'], noProfile: true, confirm: true },
