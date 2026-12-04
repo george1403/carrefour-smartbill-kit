@@ -948,13 +948,14 @@ async function run(profile, opts = {}) {
   // rule: the invoice line name is ALWAYS the Carrefour portal description (BT-153), whatever older profiles say
   const cfg = { ...profile.cfg, smartbill: { ...(profile.cfg.smartbill || {}), carrefourLineName: true } }; const cf = JSON.parse(fs.readFileSync(path.join(profile.root, 'data/carrefour.json'), 'utf8'));
   const disc = path.join(profile.dirs.out, 'discovered-smartbill.json');
+  const productMode = cfg.smartbill?.productMode || 'catalog';
   let products = fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).products || [] : [];
   const pinned = Object.fromEntries((cfg.products || []).filter(p => p.smartbillId).map(p => [p.ean, p.smartbillId]));
   // already invoiced at Carrefour (portal shows an invoice number): refuse before opening SmartBill
   if (order.invoicedAtCarrefour && String(order.invoicedAtCarrefour).trim())
     throw Object.assign(new Error(`Comanda ${order.orderNo} este deja facturata (factura ${order.invoicedAtCarrefour} inregistrata in portalul Carrefour). Nu o mai completez.`), { code: 'DUPLICATE', kind: 'issued' });
   // a product added in SmartBill after setup: re-read the product list (read-only) when a line has no match
-  if (order.lines.some(l => { const m = matchLine(l, products, pinned); return !m || m.ambiguous; })) {
+  if (productMode === 'catalog' && order.lines.some(l => { const m = matchLine(l, products, pinned); return !m || m.ambiguous; })) {
     log('Recitesc lista de produse din SmartBill (doar citire)...');
     try { products = (await require('./discoverSmartbill').discoverSmartbill(profile, { log: () => {} })).products || products; } catch (e) { log('  nu am putut reciti produsele: ' + e.message.split('\n')[0]); }
   }
@@ -995,8 +996,9 @@ async function run(profile, opts = {}) {
     if (!m || m.ambiguous) throw Object.assign(new Error(`Produsul "${l.name}" (EAN ${l.ean}) ${m ? 'se potriveste cu mai multe produse din SmartBill: ' + m.ambiguous.join('; ') : 'nu exista in lista de produse SmartBill'}. Adauga-l in SmartBill (Nomenclatoare > Produse) cu acelasi cod EAN, apoi incearca din nou.`), { code: 'NEEDS_HUMAN' });
     plan.lines.push({ ...l, smartbill: m, _sgrService: isSgrDepositLine(l) });
   }
-  // automat/--issue: a line without a SmartBill product is never ISSUED unattended (free text needs a person's eye); drafts are fine
-  if (opts.issue && !draftOnly && plan.lines.some(l => l.freeText) && !cfg.auto?.allowFreeText)
+  // automat/--issue: free text lines default to allowFreeText: true when productMode='free'
+  const allowFreeForMode = productMode === 'free' || cfg.auto?.allowFreeText;
+  if (opts.issue && !draftOnly && plan.lines.some(l => l.freeText) && !allowFreeForMode)
     throw Object.assign(new Error(`Comanda ${order.orderNo} are produse care nu sunt in lista SmartBill: ${plan.lines.filter(l => l.freeText).map(l => `"${l.name}" (EAN ${l.ean || '-'})`).join(', ')}. Nu emit factura automat. Adauga produsul in SmartBill (Nomenclatoare > Produse) cu acelasi cod EAN, sau fa o ciorna (optiunea 2) si verific-o.`), { code: 'NEEDS_HUMAN' });
   wf(path.join(out, 'plan.json'), JSON.stringify(plan, null, 2));
   log(`Plan: comanda ${order.orderNo}, magazin ${order.store.name} GLN ${order.store.gln}, ${plan.lines.length} linii, serie ${plan.series}, aviz ${plan.despatchId}`);
@@ -1011,9 +1013,22 @@ async function run(profile, opts = {}) {
     // header
     // company CIF selector: optional (SmartBill UI may not show it for single-company accounts)
     if (cfg.company?.cif) {
+      const normCif = c => String(c || '').replace(/^RO/i, '').replace(/\s+/g, '').toUpperCase();
+      const wantCif = normCif(cfg.company.cif);
       const hasCifSelector = await page.locator('#company_cifs').count().catch(() => 0);
-      if (hasCifSelector) { await selectByText(page, '#company_cifs', new RegExp(`^${cfg.company.cif}$`)); result.companyCifSelected = true; }
-      else result.companyCifSelector = 'not-found-skipped';
+      if (hasCifSelector) {
+        const availCifs = await page.$eval('#company_cifs', s => [...s.options].map(o => o.text.trim()));
+        const matchOpt = availCifs.find(c => normCif(c) === wantCif);
+        if (matchOpt) {
+          await selectByText(page, '#company_cifs', new RegExp(`^${matchOpt.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`));
+          result.companyCifSelected = true;
+        } else {
+          const { redact, secretValues } = require('./support');
+          const vals = secretValues(profile.root);
+          const masked = availCifs.map(c => redact(c, vals)).join(', ');
+          throw Object.assign(new Error(`CIF-ul din configurare (${cfg.company.cif}) nu se gaseste in contul SmartBill. CIF-uri disponibile: ${masked}. Alege optiunea 6 (Configurare) si selecteaza CIF-ul corect.`), { code: 'CONFIG', availableCifs: availCifs });
+        }
+      } else result.companyCifSelector = 'not-found-skipped';
     }
     await typeAndPick(page, '#client_name', cf.client.cif.replace(/^RO/i, ''), { hasText: cf.client.cif.replace(/^RO/i, '') });
     await page.waitForTimeout(2500);
