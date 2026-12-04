@@ -1392,7 +1392,8 @@ async function run(profile, opts = {}) {
 // Issue exactly once. A 'pending' ledger entry is written BEFORE the click, so a crash can never lead to a 2nd invoice.
 // draftOnly: "Spre salvare" creates a DRAFT (ciorna, no definitive number, not sent to SPV), its XML is previewed, and we STOP:
 // nothing is finalized; the draft is recorded in drafts.json (separate from the issue ledger). Drafts are never deleted by the kit.
-/** Draft e-Factura XML must carry: order no., delivery GLN, each line Name (BT-153) EXACTLY = Carrefour portal description, unitCode = data/carrefour.json unitCode (XPP). */
+/** Draft e-Factura XML must carry: order no., delivery GLN, each line Name (BT-153) EXACTLY = Carrefour portal description, unitCode = data/carrefour.json unitCode (XPP).
+ *  v0.2.0: mandatory BT-13 (order ref), BT-71 (delivery GLN 0088), BT-157 (EAN 0160 per line), BT-46 (buyer reg J40/7766/2007). */
 const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function checkDraftXml(x, order, unitCode = 'XPP') {
   const items = [...x.matchAll(/<cac:InvoiceLine\b[^>]*>([\s\S]*?)<\/cac:InvoiceLine>/g)].map(m => m[1]);
@@ -1422,11 +1423,33 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
     if (l.qty != null && Number.isFinite(p.line) && Math.abs(p.line - Number(l.qty) * Number(l.price)) < 0.05) return true;
     return false;
   });
+  
+  // v0.2.0: mandatory e-Factura fields for Carrefour
+  const bt13OrderRef = /<cac:OrderReference>\s*<cbc:ID>([^<]*)<\/cbc:ID>/.test(x) && RegExp.$1.trim();
+  const bt71DeliveryId = /<cac:Delivery>[\s\S]*?<cac:DeliveryLocation>[\s\S]*?<cac:PartyIdentification>\s*<cbc:ID\s+schemeID="0088">([^<]*)<\/cbc:ID>/.test(x) && RegExp.$1.trim();
+  const bt46BuyerReg = /<cac:AccountingCustomerParty>[\s\S]*?<cbc:CompanyID>([^<]*)<\/cbc:CompanyID>/.test(x) && RegExp.$1.includes('J40');
+  const bt157Eans = items.map(b => {
+    const match = b.match(/<cac:Item>[\s\S]*?<cac:StandardItemIdentification>\s*<cbc:ID\s+schemeID="0160">([^<]*)<\/cbc:ID>/);
+    return match ? match[1].trim() : null;
+  });
+  const eansMissing = order.lines.filter((l, i) => l.ean && !bt157Eans[i]).map((l, i) => `linia ${i + 1} ${l.name} (EAN ${l.ean})`);
+
   const out = { [String(order.orderNo).replace(/^0+/, '')]: x.includes(String(order.orderNo).replace(/^0+/, '')), [order.store.gln]: x.includes(String(order.store.gln)),
     [`linii=${want.length}`]: items.length === want.length, 'nume linie = descriere Carrefour (BT-153)': want.length > 0 && want.every(w => names.includes(w)),
-    [`U.M. ${unitCode}`]: units.length > 0 && units.every(u => u === unitCode) };
+    [`U.M. ${unitCode}`]: units.length > 0 && units.every(u => u === unitCode),
+    'BT-13 (order ref)': !!bt13OrderRef, 'BT-71 (delivery GLN 0088)': !!bt71DeliveryId,
+    'BT-46 (buyer J40)': !!bt46BuyerReg, 'BT-157 (EAN 0160 toate liniile)': eansMissing.length === 0 };
   if (linesWithQty.length) out['cantitati = comanda'] = qtyOk;
   if (linesWithPrice.length) out['preturi = comanda'] = priceOk;
+  
+  // v0.2.0: fail fast if mandatory Carrefour fields are missing
+  const errors = [];
+  if (!bt13OrderRef) errors.push('BT-13 (OrderReference/ID) lipseste - Carrefour cere numarul comenzii');
+  if (!bt71DeliveryId) errors.push('BT-71 (Delivery GLN schemeID=0088) lipseste - Carrefour cere GLN-ul magazinului');
+  if (!bt46BuyerReg) errors.push('BT-46 (CompanyID J40) lipseste - Carrefour cere J40/7766/2007');
+  if (eansMissing.length) errors.push(`BT-157 (EAN schemeID=0160) lipseste pe ${eansMissing.length} linii: ${eansMissing.slice(0, 3).join(', ')}${eansMissing.length > 3 ? ` +${eansMissing.length - 3}` : ''}`);
+  if (errors.length) throw Object.assign(new Error(`XML e-Factura incomplet, Carrefour va respinge factura: ${errors.join('; ')}. Verifica configurarea campurilor e-Factura in SmartBill.`), { code: 'NEEDS_HUMAN', xmlErrors: errors });
+  
   return out;
 }
 
