@@ -81,6 +81,12 @@
   function summary(j) {
     var r = j.result; if (!r) return '';
     if (j.action === 'support' && r.file) return '<p>Am făcut fișierul <b>' + esc(r.file) + '</b> (în folderul programului, FĂRĂ parole). <b>Trimite-l lui George pe WhatsApp sau email.</b></p><button class="btn green big" data-reveal="' + esc(r.file) + '">Arată fișierul</button>';
+    if (j.action === 'diag' && r.text) {
+      var copied = false;
+      try { navigator.clipboard.writeText(r.text).then(function () { copied = true; }); } catch {}
+      return '<p>Diagnostic generat (' + r.size + ' bytes). ' + (copied ? '<b class="ok">Copiat în clipboard!</b>' : 'Copiază textul de mai jos:') + '</p><textarea readonly style="width:100%;height:300px;font-family:monospace;font-size:12px">' + esc(r.text) + '</textarea>' + 
+        '<button class="btn green" data-copy-diag="1">Copiază în clipboard</button>';
+    }
     return '';
   }
   function answer(t) { api('POST', '/api/answer', { job: S.job.id, text: t }).then(function () { S.job.question = null; renderJob(); }); }
@@ -111,6 +117,7 @@
         tile('auto', 'Verificare automată', 'Pornită / oprită, la fiecare oră.') +
         tile('history', 'Istoric', 'Ce a făcut programul.') +
         tile('setup', 'Configurare', 'Conturile, seria, modul de lucru.') +
+        tile('diag', 'Diagnostic rapid', 'Stare curentă (< 4 KB), se copiază în clipboard.') +
         tile('support', 'Raport suport', 'Un fișier pentru George, fără parole.') +
         tile('repair', 'Reparare', 'Dacă ceva nu mai pornește.') +
         tile('uninstall', 'Dezinstalare', 'Oprește programul de tot.', 'danger') + '</div>' +
@@ -163,6 +170,7 @@
         '<div class="card needidle"><h2>Alte acțiuni</h2><button class="btn grey" data-run="discover">Recitește datele din SmartBill și Carrefour</button><button class="btn grey" data-act="import-list">Preia setările din kitul vechi</button></div>';
       return h;
     },
+    diag: function () { return back + '<h1>Diagnostic Rapid</h1><div class="card needidle"><p>Diagnostic < 4 KB cu starea curentă: versiune, OS, CIF (mascat), SmartBill, Carrefour, ultimele erori, campuri e-Factura. <b>Fără parole.</b> Se copiază în clipboard.</p><button class="btn big green" data-run="diag">Generează diagnostic</button></div>'; },
     support: function () { return back + '<h1>Raport suport</h1><div class="card needidle"><p>Un singur clic face un fișier cu jurnalele programului, <b>fără parole</b>. Se deschide fereastra cu fișierul selectat; trimite-l lui George pe WhatsApp sau email.</p><button class="btn big green" data-run="support">Fă raportul pentru suport</button></div>'; },
     repair: function () { return back + '<h1>Reparare</h1><div class="card needidle"><p>Dacă programul spune că lipsește browserul sau o parte din instalare. Descarcă din nou browserul programului (~150 MB, câteva minute). Conturile rămân.</p><button class="btn big green" data-run="repair">Repară instalarea</button><button class="btn grey" data-run="selftest">Verificare instalare</button></div>'; },
     uninstall: function () { return back + '<h1>Dezinstalare</h1><div class="card needidle"><p>Oprește verificarea automată și șterge scurtăturile de pe Desktop. Apoi poți șterge folderul programului (trage-l în Coș / Recycle Bin).</p><p class="note">Dacă vrei să păstrezi istoricul, copiază înainte folderul „out”. Fișierul „.env” conține parolele tale: nu-l trimite nimănui.</p><button class="btn big red" data-act="uninstall">Dezinstalează</button></div>'; },
@@ -192,7 +200,8 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.id === 'qtext') answer(e.target.value); if (e.key === 'Enter' && e.target.id === 'order') act('ciorna'); });
   document.addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.go) { if (b.dataset.go === 'support' || b.dataset.go === 'setup' || b.dataset.go === 'login') S.dismissed = S.job && !S.job.running ? S.job.id : S.dismissed; renderJob(); go(b.dataset.go); return; }
+    if (b.dataset.copyDiag) { var ta = e.target.closest('[data-copy-diag]').parentElement.querySelector('textarea'); if (ta) { navigator.clipboard.writeText(ta.value).then(function () { showMsg('Copiat', 'Diagnostic copiat în clipboard!'); }).catch(function () { ta.select(); }); } return; }
+    if (b.dataset.go) { if (b.dataset.go === 'support' || b.dataset.go === 'setup' || b.dataset.go === 'login' || b.dataset.go === 'diag') S.dismissed = S.job && !S.job.running ? S.job.id : S.dismissed; renderJob(); go(b.dataset.go); return; }
     if (b.dataset.run) { S.after = null; run(b.dataset.run); return; }
     if (b.dataset.ans != null) { answer(b.dataset.ans); return; }
     if (b.dataset.reveal) { api('POST', '/api/reveal', { file: b.dataset.reveal }); return; }

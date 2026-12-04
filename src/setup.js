@@ -97,19 +97,60 @@ async function run({ dryRun = false } = {}) {
   console.log('Citesc contul SmartBill (doar citire)...');
   const sb = MOCK ? MOCK.smartbill : await discoverSmartbill(profile, { log: () => {} });
   const name = slug(sb.company?.name || sb.companyName);
-  console.log(`  Firma: ${sb.company?.name || sb.companyName}  CIF: ${sb.company?.cif}  IBAN: ${sb.company?.iban || '(negasit)'}`);
+  // Multi-CIF selection (v0.2.0)
+  let selectedCif = sb.company?.cif;
+  if (sb.cifs && sb.cifs.length > 1) {
+    console.log('  Contul SmartBill are mai multe firme:');
+    sb.cifs.forEach((c, i) => console.log(`    ${i + 1}) ${c}`));
+    const prevIdx = sb.cifs.findIndex(c => c === prog.selectedCif);
+    const defCif = prevIdx >= 0 ? String(prevIdx + 1) : '';
+    let cifIdx = -1;
+    for (let tries = 0; cifIdx < 0 && tries < 5; tries++) {
+      const a = await prompt(`Pe care firma facturezi Carrefour? Scrie numarul (1-${sb.cifs.length}):`, { def: defCif });
+      if (a == null) break;
+      const k = Number(String(a).replace(/\D/g, '')); if (k >= 1 && k <= sb.cifs.length) cifIdx = k - 1; else console.log(`  "${a}" nu e in lista. Scrie un numar intre 1 si ${sb.cifs.length}.`);
+    }
+    if (cifIdx < 0) throw Object.assign(new Error('Nu ai ales CIF-ul. Porneste din nou Configurarea (optiunea 6).'), { code: 'CONFIG' });
+    selectedCif = sb.cifs[cifIdx];
+    console.log(`  CIF ales: ${selectedCif}`);
+    saveProg({ selectedCif });
+  }
+
+  console.log(`  Firma: ${sb.company?.name || sb.companyName}  CIF: ${selectedCif}  IBAN: ${sb.company?.iban || '(negasit)'}`);
   console.log(`  Produse in nomenclator: ${sb.products?.length ?? 0}`);
+
+  // Validate Carrefour client exists (v0.2.0)
+  const cfCif = String(JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'carrefour.json'), 'utf8')).client.cif).replace(/\D/g, '');
+  if (!sb.carrefourClients || sb.carrefourClients.length === 0) {
+    console.log(`  ATENTIE: Clientul CARREFOUR ROMANIA SA (CIF ${cfCif}) nu exista in nomenclatorul SmartBill.`);
+    console.log(`  Trebuie sa-l adaugi: SmartBill > Nomenclatoare > Clienti > Adauga client:`);
+    console.log(`    Nume: CARREFOUR ROMANIA SA`);
+    console.log(`    CIF: RO${cfCif}`);
+    console.log(`    Adresa: Str. Gara Herastrau nr. 2, et. 3, sector 2, Bucuresti`);
+    console.log(`  Dupa ce adaugi clientul, reia Configurarea (optiunea 6).`);
+    throw Object.assign(new Error('Clientul Carrefour lipseste din SmartBill. Adauga-l si reia Configurarea.'), { code: 'CONFIG' });
+  }
+
   if (!sb.series?.length) throw new Error('Nu am gasit nicio serie de factura in SmartBill.');
-  sb.series.forEach((s, i) => console.log(`  ${i + 1}) seria ${s.name}  (urmatorul numar: ${s.next ?? '?'})`));
+  const validSeries = sb.series.filter(s => s.name && s.name.trim() !== '' && s.name !== '---');
+  if (!validSeries.length) throw new Error('Toate seriile de factura din SmartBill sunt goale sau "---". Adauga o serie valida in SmartBill (Configurare > Serii documente).');
+  validSeries.forEach((s, i) => console.log(`  ${i + 1}) seria ${s.name}  (urmatorul numar: ${s.next ?? '?'})`));
+
+  // Check for 11% VAT rate (v0.2.0)
+  const has11Vat = sb.vat && sb.vat.some(v => /11\s*%/.test(v));
+  if (!has11Vat) {
+    console.log(`  ATENTIE: Nu am gasit cota de TVA 11% in SmartBill. Daca livrezi bauturi racoritoare sau alte produse cu TVA redus, adauga cota 11% in SmartBill (Configurare > Cote TVA).`);
+  }
+
   // each producer picks their own series; no silent default (only the answer from an interrupted setup is offered again)
-  const prevSeries = sb.series.findIndex(s => s.name === prog.series);
+  const prevSeries = validSeries.findIndex(s => s.name === prog.series);
   const def = prevSeries >= 0 ? String(prevSeries + 1) : '';
-  let series = sb.series.length === 1 ? sb.series[0] : null;
+  let series = validSeries.length === 1 ? validSeries[0] : null;
   for (let tries = 0; !series && tries < 5; tries++) {
-    const a = await prompt(`Ce serie folosim pentru facturile Carrefour? Scrie numarul (1-${sb.series.length}):`, { def });
+    const a = await prompt(`Ce serie folosim pentru facturile Carrefour? Scrie numarul (1-${validSeries.length}):`, { def });
     if (a == null) break;
     if (a === '') { console.log('  Scrie numarul seriei din lista de mai sus.'); continue; }
-    const k = Number(String(a).replace(/\D/g, '')); if (k >= 1 && k <= sb.series.length) series = sb.series[k - 1]; else console.log(`  "${a}" nu e in lista. Scrie un numar intre 1 si ${sb.series.length}.`);
+    const k = Number(String(a).replace(/\D/g, '')); if (k >= 1 && k <= validSeries.length) series = validSeries[k - 1]; else console.log(`  "${a}" nu e in lista. Scrie un numar intre 1 si ${validSeries.length}.`);
   }
   if (!series) throw Object.assign(new Error('Nu ai ales seria de factura. Porneste din nou Configurarea (optiunea 6).'), { code: 'CONFIG' });
   console.log(`  Seria aleasa: ${series.name}`);
@@ -162,11 +203,12 @@ async function run({ dryRun = false } = {}) {
     _generated: `setup ${new Date().toISOString()} — nu e nevoie sa editezi acest fisier; ruleaza din nou setup sau discover.`,
     envFile: '.env',
     orderSource: { type: 'carrefour-portal' },
-    company: { name: sb.company?.name || sb.companyName, cif: sb.company?.cif, regCom: sb.company?.regCom, iban: sb.company?.iban, bank: sb.company?.bank },
+    company: { name: sb.company?.name || sb.companyName, cif: selectedCif || sb.company?.cif, regCom: sb.company?.regCom, iban: sb.company?.iban, bank: sb.company?.bank },
     smartbill: { series: series.name, nextNumberAtSetup: series.next, vatOptions: sb.vat, eFacturaFields: sb.eFacturaFields, dueDays: 7, currency: 'RON',
       carrefourClientExists: (sb.carrefourClients || []).length > 0,
       carrefourClientId: Number(((sb.carrefourClients || [])[0] || {}).raw?.col7) || null,
-      carrefourUnit: null, useOrderSellerCode: false, carrefourLineName: true },
+      carrefourUnit: null, useOrderSellerCode: false, carrefourLineName: true,
+      productMode: 'catalog', sgr: 'on' },
     carrefour: { ...carrefour, supplierAccountId: expectedSupplierCode || null, expectedSupplierCode, supplierGln: sb.company?.cif ? '22' + digits(sb.company.cif).padStart(11, '0') : null,
       _supplierGlnNote: 'derivat din CUI (22 + CUI pe 11 cifre); verifica in portalul Carrefour' },
     stores, products, carrefourPortal: cfData.error ? { status: 'NECITIT', error: cfData.error } : { status: 'ok', orders: (cfData.orders || []).length, at: cfData.at },
