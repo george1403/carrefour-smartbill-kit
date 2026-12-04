@@ -968,9 +968,20 @@ async function run(profile, opts = {}) {
   if (pack.length) throw Object.assign(new Error(`Comanda ${order.orderNo} are cantitati in ${[...new Set(pack.map(l => l.unitCode))].join('/')} (baxuri/cutii?), nu in bucati: ${pack.map(l => l.name).join(', ')}. Verifica in portal cate bucati sunt; nu fac factura automat.`), { code: 'NEEDS_HUMAN' });
   if (order.lines.some(l => l.vat == null || !(Number(l.price) > 0))) throw Object.assign(new Error(`Comanda ${order.orderNo} are linii fara pret sau fara cota TVA in portal. Nu fac factura automat.`), { code: 'NEEDS_HUMAN' });
   if (!cfg.smartbill?.series) throw Object.assign(new Error('Nu e aleasa seria de factura. Alege optiunea 6 (Configurare).'), { code: 'CONFIG' });
+  const sgrMode = cfg.smartbill?.sgr || 'on';
   const plan = { order, issueDate: todayIso(), dueDate: addDays(todayIso(), cfg.smartbill?.dueDays || 7), series: cfg.smartbill?.series,
     despatchId: order.despatchId || rnd15(), clientCif: cf.client.cif, lines: [] };
   for (const l of order.lines) {
+    // smartbill.sgr='off': skip SGR lines, fail if order has them
+    if (isSgrDepositLine(l) && sgrMode === 'off') {
+      throw Object.assign(new Error(`Comanda ${order.orderNo} contine linie de garantie SGR "${l.name}" dar profilul are smartbill.sgr='off'. Verifica comanda sau seteaza smartbill.sgr='on' in profiles/${profile.name}.json.`), { code: 'NEEDS_HUMAN' });
+    }
+    // productMode: 'free' skips product matching, EAN pins, drinkLike regex
+    if (productMode === 'free') {
+      plan.lines.push({ ...l, smartbill: null, freeText: true, _sgrService: isSgrDepositLine(l) });
+      continue;
+    }
+    // catalog mode: normal product matching
     let m = matchLine(l, products, pinned);
     // SGR must resolve to existing services SGR plastic / SGR sticla — never invent a new GARANTIE line
     if (isSgrDepositLine(l)) {
