@@ -66,7 +66,13 @@ if ($sac -eq 1) {
 $useSystem = $false
 if ($env:KIT_FORCE_PORTABLE_NODE -ne '1') {
   $sys = Get-Command node.exe -ErrorAction SilentlyContinue
-  if ($sys) { try { $maj = [int]((& $sys.Source -p "process.versions.node.split('.')[0]") 2>$null); if ($maj -ge 20) { $useSystem = $true } } catch {} }
+  $npmSys = Get-Command npm.cmd -ErrorAction SilentlyContinue
+  if ($sys -and $npmSys) {
+    try {
+      $maj = [int]((& $sys.Source -p "process.versions.node.split('.')[0]") 2>$null)
+      if ($maj -ge 20) { $useSystem = $true }
+    } catch {}
+  }
 }
 if (-not $useSystem) {
   $name = "node-v$NodeVersion-win-$arch"
@@ -85,8 +91,11 @@ if (-not $useSystem) {
   $env:PATH = "$nd;$env:PATH"
 }
 $node = (Get-Command node.exe).Source
-$npm = Join-Path (Split-Path -Parent $node) 'npm.cmd'; if (-not (Test-Path -LiteralPath $npm)) { $npm = (Get-Command npm.cmd).Source }
-$npx = Join-Path (Split-Path -Parent $node) 'npx.cmd'; if (-not (Test-Path -LiteralPath $npx)) { $npx = (Get-Command npx.cmd).Source }
+$nodeDir = Split-Path -Parent $node
+$npm = Join-Path $nodeDir 'npm.cmd'
+$npx = Join-Path $nodeDir 'npx.cmd'
+if (-not (Test-Path -LiteralPath $npm)) { Fail "npm.cmd nu exista in $nodeDir. Reincercati cu: `$env:KIT_FORCE_PORTABLE_NODE='1'; .\install.bat" -Local }
+if (-not (Test-Path -LiteralPath $npx)) { Fail "npx.cmd nu exista in $nodeDir. Reincercati cu: `$env:KIT_FORCE_PORTABLE_NODE='1'; .\install.bat" -Local }
 Write-Host "Node.js: $(& $node -v)"
 
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $Rt 'browsers'
