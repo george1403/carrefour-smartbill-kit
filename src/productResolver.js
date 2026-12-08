@@ -130,7 +130,11 @@ function normalizeCatalog(rows, log = () => {}) {
     const id = row[columnTypes.id] ? String(row[columnTypes.id]) : null;
     const name = row[columnTypes.name] ? String(row[columnTypes.name]).trim() : null;
     
-    // Extract codes from ALL columns that look like codes
+    // Extract SKU from specific "Cod produs" / "Cod" column (may be empty if account doesn't use codes)
+    const skuCol = headers.find(h => h.match(/^Cod(\s+produs)?$/i));
+    const sku = skuCol && row[skuCol] ? String(row[skuCol]).trim() : null;
+    
+    // Extract codes from ALL columns that look like codes (for matching)
     const codes = [];
     for (const [col, val] of Object.entries(row)) {
       if (!val) continue;
@@ -149,7 +153,8 @@ function normalizeCatalog(rows, log = () => {}) {
     return {
       id: id || `row${idx}`,
       name,
-      codes,
+      sku, // Actual product code/SKU from "Cod produs" column (not ID, not any code cell)
+      codes, // All code-like cells for matching
       unit,
       vat: Number.isFinite(vat) ? vat : null,
       price: Number.isFinite(price) ? price : null,
@@ -359,30 +364,57 @@ function proposeFix(product, line, log = () => {}) {
 /**
  * Plan for creating a missing product in SmartBill nomenclator.
  * Default: nomenclatorAutoCreate=true for generic profiles, false for delios/pure-therapy.
+ * Price: line net price (must be >0, SmartBill rejects 0).
+ * Unit: from profile carrefourUnit mapping or line unitCode, default 'A' (not hard-coded PCE).
+ * Descriere: include both EAN and CF code for searchability.
  */
 function planAutoCreate(line, profile, log = () => {}) {
   const { name, ean, carrefourCode, vat, price, unitCode } = line;
   
+  // Unit: from profile mapping or line, default 'A' (generic piece)
+  let unit = 'A'; // Default instead of 'PCE'
+  if (profile.cfg?.smartbill?.carrefourUnit) {
+    unit = profile.cfg.smartbill.carrefourUnit;
+  } else if (unitCode) {
+    unit = unitCode;
+  }
+  
+  // Price: must be >0 (SmartBill rejects 0)
+  const netPrice = price != null && price > 0 ? price : null;
+  if (!netPrice) {
+    throw Object.assign(new Error(`[planAutoCreate] Cannot create "${name}": price must be >0 (got ${price})`), { code: 'NEEDS_HUMAN' });
+  }
+  
+  // Descriere: include both EAN and CF code
+  let descriere = '';
+  if (ean && carrefourCode) {
+    descriere = `EAN ${ean} CF ${carrefourCode}`;
+  } else if (ean) {
+    descriere = `EAN ${ean}`;
+  } else if (carrefourCode) {
+    descriere = `CF ${carrefourCode}`;
+  }
+  
   const plan = {
     Denumire: name,
     Cod: ean || carrefourCode || '', // EAN preferred, fallback to CF code
-    Descriere: carrefourCode || '',
-    'U.M.': 'PCE', // Default XPP
+    Descriere: descriere,
+    'U.M.': unit,
     'Tip produs': '', // Let SmartBill default
     'Cota TVA': vat != null ? `${vat}%` : '11%',
-    Pret: price != null ? price : 0,
+    Pret: netPrice,
     Moneda: 'RON',
   };
   
-  log(`[planAutoCreate] ${name}: Cod=${plan.Cod}, Descriere=${plan.Descriere}, VAT=${plan['Cota TVA']}, Price=${plan.Pret}`);
+  log(`[planAutoCreate] ${name}: Cod=${plan.Cod}, Descriere=${plan.Descriere}, U.M.=${plan['U.M.']}, VAT=${plan['Cota TVA']}, Price=${plan.Pret}`);
   
   return plan;
 }
 
 /**
- * Create a product in SmartBill nomenclator via web UI.
- * Navigates to Nomenclatoare > Produse > Adauga, fills form, saves.
- * Returns { created: true, productId } or throws.
+ * Create a product in SmartBill nomenclator via web UI (REAL selectors from DOM dumps).
+ * Opens #add-product-modal, fills fields, saves via POST /nomenclator/produse/ajax/ with addProduct=.
+ * Returns { created: true } or throws. Price must be >0.
  */
 async function createProduct(page, guard, plan, { log = () => {} } = {}) {
   const BASE = 'https://cloud.smartbill.ro';
@@ -391,79 +423,95 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
     if (await b.isVisible().catch(() => false)) await b.click().catch(() => {});
   };
   
-  log(`[createProduct] Creating: ${plan.Denumire}`);
+  if (!(plan.Pret > 0)) {
+    throw Object.assign(new Error(`[createProduct] Price must be >0 (got ${plan.Pret}). SmartBill rejects price 0.`), { code: 'NEEDS_HUMAN' });
+  }
+  
+  log(`[createProduct] Creating: ${plan.Denumire} (price ${plan.Pret})`);
   
   // Navigate to products page
   await page.goto(`${BASE}/nomenclator/produse/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForTimeout(3000);
   await dismissCookies();
   
-  // Click "Adauga produs"
-  const addBtn = page.locator('a.btn, button').filter({ hasText: /Adauga produs/i }).first();
-  await addBtn.click({ timeout: 10000 });
-  await page.waitForTimeout(2000);
+  // Click #show_add_product_modal to open modal
+  await page.locator('#show_add_product_modal').click({ timeout: 10000 });
+  await page.waitForTimeout(1500);
   
-  // Wait for form modal/page
-  await page.waitForSelector('input[name="name"], #product_name, #name', { timeout: 10000 });
+  // Wait for #add-product-modal visible
+  await page.waitForSelector('#add-product-modal', { state: 'visible', timeout: 10000 });
   
-  // Fill form fields - try multiple possible selectors
-  const fillField = async (selectors, value) => {
-    for (const sel of selectors) {
-      const el = page.locator(sel).first();
-      if (await el.count() > 0 && await el.isVisible().catch(() => false)) {
-        await el.fill(String(value || ''));
-        return;
-      }
-    }
-    log(`[createProduct] Warning: could not find field for ${selectors[0]}`);
+  // Fill fields (real IDs from DOM dump)
+  await page.locator('#add_product_name').fill(plan.Denumire);
+  await page.locator('#add_product_description').fill(plan.Descriere || '');
+  
+  // Code field: only visible if account uses product codes
+  const codeField = page.locator('#product_code');
+  if (await codeField.isVisible().catch(() => false)) {
+    await codeField.fill(plan.Cod || '');
+  }
+  
+  // Price (required >0)
+  await page.locator('#add_product_price').fill(String(plan.Pret));
+  
+  // Unit: autocomplete text input (type + pick suggestion)
+  await page.locator('#add_product_um').fill(plan['U.M.']);
+  await page.waitForTimeout(800);
+  // Pick exact match from autocomplete
+  const unitItem = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: new RegExp(`^\\s*${plan['U.M.'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) });
+  if (await unitItem.count() > 0) {
+    await unitItem.first().click();
+    await page.waitForTimeout(500);
+  }
+  
+  // Currency: select by label "RON - Leu"
+  await page.locator('#add_product_currency').selectOption({ label: 'RON - Leu' });
+  
+  // VAT: select by label (e.g. "11 %")
+  const vatLabel = String(plan['Cota TVA']).includes('%') ? plan['Cota TVA'] : `${plan['Cota TVA']} %`;
+  await page.locator('#add_product_vat_code').selectOption({ label: vatLabel });
+  
+  // VAT included radio: default is usually "nu" (price without VAT), leave as is or set
+  
+  // Guard: allow POST /nomenclator/produse/ajax/ with body addProduct=
+  const originalWriteRe = guard.writeRe;
+  guard.writeRe = req => {
+    const url = new URL(req.url());
+    if (!/^\/nomenclator\/produse\/ajax\/?$/i.test(url.pathname)) return false;
+    const body = req.postData() || '';
+    return body.includes('addProduct=');
   };
   
-  await fillField(['input[name="name"]', '#product_name', '#name'], plan.Denumire);
-  await fillField(['input[name="code"]', '#product_code', '#code'], plan.Cod);
-  await fillField(['textarea[name="description"]', '#product_description', '#description'], plan.Descriere);
+  // Click save: a#add_product
+  const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('addProduct='), { timeout: 30000 }).catch(() => null);
+  await page.locator('a#add_product').click({ timeout: 10000 });
+  const resp = await respP;
+  await page.waitForTimeout(2000);
   
-  // Unit: try to select from dropdown
-  const unitSel = page.locator('select[name="measuring_unit"], #measuring_unit').first();
-  if (await unitSel.count() > 0) {
-    await unitSel.selectOption({ label: plan['U.M.'] }).catch(async () => {
-      // Fallback: select by value
-      await unitSel.selectOption({ value: plan['U.M.'] }).catch(() => {
-        log(`[createProduct] Warning: could not select unit ${plan['U.M.']}`);
-      });
-    });
+  guard.writeRe = originalWriteRe;
+  
+  // Check response
+  if (resp) {
+    const json = await resp.json().catch(() => null);
+    if (json && !json.successfully) {
+      throw new Error(`[createProduct] SmartBill rejected: ${JSON.stringify(json)}`);
+    }
   }
   
-  // VAT: fill or select
-  await fillField(['input[name="vat"]', '#vat', 'select[name="vat"]'], String(plan['Cota TVA']).replace('%', ''));
-  
-  // Price
-  await fillField(['input[name="price"]', '#price'], plan.Pret);
-  
-  // Currency: try to select RON
-  const currencySel = page.locator('select[name="currency"], #currency').first();
-  if (await currencySel.count() > 0) {
-    await currencySel.selectOption({ label: 'RON' }).catch(() => {});
+  // Check guard didn't block
+  const blocked = guard.blocked.filter(b => b.at > Date.now() - 10000);
+  if (blocked.length > 0) {
+    throw new Error(`[createProduct] Guard blocked ${blocked.length} requests: ${blocked.map(b => `${b.method} ${b.url}`).join(', ')}`);
   }
   
-  // Product type: usually defaults to "Produs"
-  
-  // Save - scope guard to product save endpoint
-  guard.writeRe = /^\/nomenclator\/produse\/(add|save|create)\/?$/i;
-  
-  const saveBtn = page.locator('button, a.btn').filter({ hasText: /Salveaza|Save/i }).first();
-  await saveBtn.click({ timeout: 10000 });
-  await page.waitForTimeout(3000);
-  
-  guard.writeRe = null;
-  
-  log(`[createProduct] Save clicked for: ${plan.Denumire}`);
+  log(`[createProduct] Created: ${plan.Denumire}`);
   
   return { created: true };
 }
 
 /**
  * Fix existing product: set Cod=EAN if Cod empty, Descriere=CF code if Descriere empty.
- * Never overwrites non-empty values.
+ * Never overwrites non-empty values. Uses REAL selectors: #view-edit-modal, .editBtn clicked twice.
  */
 async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}) {
   const BASE = 'https://cloud.smartbill.ro';
@@ -474,59 +522,80 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   
   log(`[fixProduct] Fixing product ${productId}: ${fixes.length} changes`);
   
-  // Navigate to edit product page
-  await page.goto(`${BASE}/nomenclator/produse/edit/${productId}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  // Navigate to products page
+  await page.goto(`${BASE}/nomenclator/produse/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForTimeout(3000);
   await dismissCookies();
   
-  // Wait for form
-  await page.waitForSelector('input[name="name"], #product_name, #name', { timeout: 10000 });
+  // Search for product by ID (or name) - click edit link a.nom_edit[value=productId]
+  const editLink = page.locator(`a.nom_edit[value="${productId}"]`);
+  if (await editLink.count() === 0) {
+    throw new Error(`[fixProduct] Product ${productId} not found in list`);
+  }
+  await editLink.click({ timeout: 10000 });
+  await page.waitForTimeout(1500);
   
-  // Apply fixes
+  // Wait for #view-edit-modal visible (opens in READ-ONLY mode first)
+  await page.waitForSelector('#view-edit-modal', { state: 'visible', timeout: 10000 });
+  
+  // Click .editBtn first time: "Modifica produs" (enables edit mode)
+  const editBtn = page.locator('.editBtn').first();
+  await editBtn.click({ timeout: 10000 });
+  await page.waitForTimeout(1000);
+  
+  // Now fields are editable, apply fixes
   for (const fix of fixes) {
     if (fix.field === 'Cod') {
-      const selectors = ['input[name="code"]', '#product_code', '#code'];
-      for (const sel of selectors) {
-        const el = page.locator(sel).first();
-        if (await el.count() > 0 && await el.isVisible().catch(() => false)) {
-          const current = await el.inputValue();
-          if (!current || !current.trim()) {
-            await el.fill(fix.to);
-            log(`[fixProduct] Set Cod=${fix.to}`);
-          } else {
-            log(`[fixProduct] Cod already set to "${current}", not overwriting`);
-          }
-          break;
+      const el = page.locator('#view_product_code');
+      if (await el.isVisible().catch(() => false)) {
+        const current = await el.inputValue();
+        if (!current || !current.trim()) {
+          await el.fill(fix.to);
+          log(`[fixProduct] Set Cod=${fix.to}`);
+        } else {
+          log(`[fixProduct] Cod already set to "${current}", not overwriting`);
         }
       }
     } else if (fix.field === 'Descriere') {
-      const selectors = ['textarea[name="description"]', '#product_description', '#description'];
-      for (const sel of selectors) {
-        const el = page.locator(sel).first();
-        if (await el.count() > 0 && await el.isVisible().catch(() => false)) {
-          const current = await el.inputValue();
-          if (!current || !current.trim()) {
-            await el.fill(fix.to);
-            log(`[fixProduct] Set Descriere=${fix.to}`);
-          } else {
-            log(`[fixProduct] Descriere already set to "${current}", not overwriting`);
-          }
-          break;
+      const el = page.locator('#view_product_description');
+      if (await el.isVisible().catch(() => false)) {
+        const current = await el.inputValue();
+        if (!current || !current.trim()) {
+          await el.fill(fix.to);
+          log(`[fixProduct] Set Descriere=${fix.to}`);
+        } else {
+          log(`[fixProduct] Descriere already set to "${current}", not overwriting`);
         }
       }
     }
   }
   
-  // Save - scope guard to product save endpoint
-  guard.writeRe = /^\/nomenclator\/produse\/(edit|save|update)\/\d+\/?$/i;
+  // Guard: allow POST /nomenclator/produse/ajax/ with body editProduct=
+  const originalWriteRe = guard.writeRe;
+  guard.writeRe = req => {
+    const url = new URL(req.url());
+    if (!/^\/nomenclator\/produse\/ajax\/?$/i.test(url.pathname)) return false;
+    const body = req.postData() || '';
+    return body.includes('editProduct=');
+  };
   
-  const saveBtn = page.locator('button, a.btn').filter({ hasText: /Salveaza|Save/i }).first();
-  await saveBtn.click({ timeout: 10000 });
-  await page.waitForTimeout(3000);
+  // Click .editBtn second time: "Salveaza produs"
+  const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('editProduct='), { timeout: 30000 }).catch(() => null);
+  await editBtn.click({ timeout: 10000 });
+  const resp = await respP;
+  await page.waitForTimeout(2000);
   
-  guard.writeRe = null;
+  guard.writeRe = originalWriteRe;
   
-  log(`[fixProduct] Save clicked for product ${productId}`);
+  // Check response
+  if (resp) {
+    const json = await resp.json().catch(() => null);
+    if (json && !json.successfully) {
+      throw new Error(`[fixProduct] SmartBill rejected: ${JSON.stringify(json)}`);
+    }
+  }
+  
+  log(`[fixProduct] Fixed product ${productId}`);
   
   return { fixed: true, productId, fixes };
 }

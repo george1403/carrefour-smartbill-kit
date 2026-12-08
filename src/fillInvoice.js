@@ -1034,9 +1034,9 @@ async function run(profile, opts = {}) {
       const smartbillMatch = {
         id: chosen.id,
         name: chosen.name,
-        code: chosen.codes.find(c => c.col.match(/^Cod/i))?.raw || chosen.codes[0]?.raw || null,
+        code: chosen.sku || null, // Use actual SKU from "Cod produs" column, not ID
         Denumire: chosen.name,
-        Cod: chosen.codes.find(c => c.col.match(/^Cod/i))?.raw || chosen.codes[0]?.raw || null,
+        Cod: chosen.sku || null, // Use actual SKU from "Cod produs" column, not ID
         how: result.match,
       };
       
