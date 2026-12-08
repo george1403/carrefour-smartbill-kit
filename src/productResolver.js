@@ -601,8 +601,9 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
 }
 
 /**
- * Re-read product list and verify exactly one match by EAN.
+ * Re-read product list and verify exactly one match by EAN OR CF code (not just EAN).
  * Returns the matched product or throws if 0 or >1 found.
+ * Fix (PR7-REVIEW §4): match by name + (EAN or CF code in any cell), not just EAN.
  */
 async function verifyProductCreated(page, line, { log = () => {} } = {}) {
   const BASE = 'https://cloud.smartbill.ro';
@@ -614,19 +615,26 @@ async function verifyProductCreated(page, line, { log = () => {} } = {}) {
   const prod = await readList(page, '/nomenclator/produse/', '/nomenclator/produse/ajax/', { length: 2000 });
   const products = rowsToObjects(prod);
   
-  // Normalize and match by EAN
+  // Normalize and match by EAN OR CF code
   const catalog = normalizeCatalog(products, log);
   const lineGtin = gtin(line.ean);
+  const lineCfCode = line.carrefourCode;
   
-  if (!lineGtin) {
-    throw new Error(`[verifyProductCreated] Cannot verify: line has no valid EAN (${line.ean})`);
+  if (!lineGtin && !lineCfCode) {
+    throw new Error(`[verifyProductCreated] Cannot verify: line has no valid EAN or CF code (EAN=${line.ean}, CF=${lineCfCode})`);
   }
   
-  const matches = catalog.filter(p => p.codes.some(c => c.gtin === lineGtin));
+  // Match by EAN or CF code (in any code cell) + name similarity
+  const matches = catalog.filter(p => {
+    const hasEan = lineGtin && p.codes.some(c => c.gtin === lineGtin);
+    const hasCfCode = lineCfCode && p.codes.some(c => c.raw && c.raw.includes(lineCfCode));
+    const nameSimilar = p.name && line.name && norm(p.name).includes(norm(line.name).split(/\s+/)[0]);
+    return (hasEan || hasCfCode) && nameSimilar;
+  });
   
   if (matches.length === 0) {
     throw Object.assign(
-      new Error(`[verifyProductCreated] STOP: Re-read found 0 products matching EAN ${line.ean} for "${line.name}". Create may have failed.`),
+      new Error(`[verifyProductCreated] STOP: Re-read found 0 products matching EAN ${line.ean} or CF ${lineCfCode} for "${line.name}". Create may have failed.`),
       { code: 'NEEDS_HUMAN' }
     );
   }
@@ -634,7 +642,7 @@ async function verifyProductCreated(page, line, { log = () => {} } = {}) {
   if (matches.length > 1) {
     const ids = matches.map(p => `${p.id} ${p.name}`).join(', ');
     throw Object.assign(
-      new Error(`[verifyProductCreated] STOP: Re-read found ${matches.length} products matching EAN ${line.ean}: ${ids}. Duplicates exist.`),
+      new Error(`[verifyProductCreated] STOP: Re-read found ${matches.length} products matching EAN ${line.ean} or CF ${lineCfCode}: ${ids}. Duplicates exist.`),
       { code: 'NEEDS_HUMAN' }
     );
   }

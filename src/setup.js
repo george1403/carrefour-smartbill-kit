@@ -207,19 +207,19 @@ async function run({ dryRun = false } = {}) {
   const stores = (cfData.stores || []).map(s => ({ ...s, ...(storeTable[s.gln] ? { address: storeTable[s.gln] } : { addressMissing: true }) }));
   const products = matchProducts(sb.products || [], cfData.products || []);
 
-  // v0.2.2: choose productMode based on match results
-  // 'resolve': products exist but none match by EAN/CF (generic suppliers, needs resolver)
-  // 'catalog': legacy mode for delios/pure-therapy (has EAN matches)
-  // Default: 'resolve' for generic profiles
-  const hasMatches = products.some(p => p.match === 'EAN' || p.match === 'cod_CF');
-  const hasProducts = (sb.products || []).length > 0;
+  // v0.2.2: choose productMode
+  // 'resolve': code-only matching for generic suppliers (default for new profiles)
+  // 'catalog': legacy fuzzy mode for delios/pure-therapy ONLY
+  // Fix (PR7-REVIEW §5): generic profiles must ALWAYS be 'resolve', never fall back to catalog
+  //  even if hasMatches (the bug: any cod_CF match triggered catalog mode for everyone)
   let productMode = 'resolve'; // v0.2.2 default
   
-  // Keep 'catalog' for specific legacy profiles (delios, pure-therapy)
+  // Keep 'catalog' ONLY for specific legacy profiles (delios, pure-therapy)
   const isLegacyProfile = name && /delios|pure-therapy|puretherapy/i.test(name);
-  if (isLegacyProfile || (hasProducts && hasMatches)) {
+  if (isLegacyProfile) {
     productMode = 'catalog';
   }
+  // Generic profiles: always 'resolve' (even if products exist and some match)
   
   const cfg = {
     _generated: `setup ${new Date().toISOString()} — nu e nevoie sa editezi acest fisier; ruleaza din nou setup sau discover.`,
