@@ -1010,7 +1010,8 @@ async function run(profile, opts = {}) {
       
       // Handle missing products
       if (result.match === 'missing') {
-        const autoCreate = cfg.smartbill?.nomenclatorAutoCreate !== false;
+        // R2.4-h: explicit opt-in (=== true), not implicit (!== false where undefined is truthy)
+        const autoCreate = cfg.smartbill?.nomenclatorAutoCreate === true;
         if (!autoCreate) {
           throw Object.assign(new Error(
             `Produsul "${l.name}" (EAN ${l.ean}, cod Carrefour ${l.carrefourCode || '-'}) nu exista in SmartBill. ` +
