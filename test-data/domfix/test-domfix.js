@@ -69,6 +69,8 @@ const res = []; const T = (n, ok, ev) => { res.push(ok); console.log(`${ok ? 'PA
   T('E2c guard.writeRe restored after failed create', guard.writeRe === null);
   setBad(false);
   console.log(`\nguard: blocked=${JSON.stringify(guard.blocked.map(x => x.method + ' ' + x.url))} writes=${guard.writes.length}; posts to fixture ajax: ${state.posts.length}; add/edit writes: ${state.writes.map(w => w.kind).join(',')}`);
-  console.log(`DOMFIX ${res.filter(Boolean).length}/${res.length}`);
-  await browser.close(); srv.close(); process.exit(0);
+  const passed = res.filter(Boolean).length;
+  console.log(`DOMFIX ${passed}/${res.length}`);
+  // R5.6-1: exit 1 on any failure (was always 0)
+  await browser.close(); srv.close(); process.exit(passed === res.length ? 0 : 1);
 })().catch(e => { console.error('HARNESS ERROR', e); process.exit(2); });

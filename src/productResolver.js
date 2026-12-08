@@ -564,9 +564,17 @@ async function fixProduct(page, guard, productId, fixes, { name = null, log = ()
   await page.waitForTimeout(3000);
   await dismissCookies();
   
-  // R4.7-3: HTML-decode name (snapshot may have &#x27; entities) and fallback by code token
-  const he = require('he');
-  const decodedName = name ? he.decode(name) : null;
+  // R4.7-3 / R5.6-1: HTML-decode name (snapshot may have &#x27; entities)
+  // Inline decoder (no 'he' dependency): handles &#xHH; &#DD; &quot; &apos; &lt; &gt; &amp;
+  const decodeEntities = s => String(s)
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(+d))
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+  const decodedName = name ? decodeEntities(name) : null;
   const searchField = page.locator('#search_field');
   
   if (decodedName && await searchField.isVisible().catch(() => false)) {

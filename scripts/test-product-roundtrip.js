@@ -56,6 +56,20 @@ for (const [shape, base, hasCod] of [['NO-Cod account (partner-like)', partnerBa
   }
 }
 
+// R5.6-3: 7th case - existing products still resolve after new row (no false match)
+// After adding a new EAN+CF product, unrelated lines should still match their own products
+const newPlan = R.planAutoCreate(testLines['EAN+CF'], profile);
+const newRow = { ...partnerBase[0], id: '30000001', Denumire: newPlan.Denumire, Descriere: newPlan.Descriere };
+delete newRow.Cod;
+const catalogWithNew = R.normalizeCatalog([...partnerBase, newRow]);
+
+// Existing product (different codes) should still match itself, not the new one
+const existingLine = { name: 'SARATELE CHIMEN 400G', ean: '5900000000001', carrefourCode: '17146110', vat: 11, price: 21.61, unitCode: 'PCE' };
+const existingResult = R.matchProduct(existingLine, catalogWithNew, {});
+const noFalseMatch = existingResult.chosen && existingResult.chosen.id === '29317678'; // original product, not 30000001
+T('Existing products still resolve to themselves after new row (no false match)', noFalseMatch, 
+  `Existing line -> ${existingResult.match} ${existingResult.chosen ? existingResult.chosen.id : 'none'}`);
+
 // Summary
 console.log(`\nROUNDTRIP ${pass}/${pass + fail}`);
 process.exit(fail > 0 ? 1 : 0);
