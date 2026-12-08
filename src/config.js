@@ -42,9 +42,11 @@ function loadProfile(name) {
     throw Object.assign(new Error(`Fisierul de configurare profiles/${profileName}.json este deteriorat (nu se poate citi). Alege optiunea 6 (Configurare) ca sa-l refaci; datele vechi raman in out/.`), { code: 'CONFIG' }); }
   
   // R2.4-g: Migrate generic profiles from catalog to resolve mode
+  // R3 §d: use stderr for init logs (no log param available at loadProfile)
+  const log = msg => process.stderr.write(msg + '\n');
   const isLegacyProfile = profileName && /delios|pure-therapy|puretherapy/i.test(profileName);
   if (!isLegacyProfile && cfg.smartbill?.productMode === 'catalog') {
-    console.log(`[config] Migrating profile ${profileName} from 'catalog' to 'resolve' mode (generic profiles use code-only matching)`);
+    log(`[config] Migrating profile ${profileName} from 'catalog' to 'resolve' mode (generic profiles use code-only matching)`);
     const backup = `${file}.backup-${Date.now()}`;
     fs.copyFileSync(file, backup);
     cfg.smartbill.productMode = 'resolve';
@@ -53,7 +55,7 @@ function loadProfile(name) {
       cfg.smartbill.nomenclatorAutoCreate = true; // Default ON for generic profiles
     }
     fs.writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
-    console.log(`[config] Migration complete; backup saved to ${backup}`);
+    log(`[config] Migration complete; backup saved to ${backup}`);
   }
   
   // relative envFile is relative to the kit folder (Task Scheduler / launchd start in another folder)

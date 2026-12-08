@@ -19,6 +19,10 @@ if [ ! -d "node_modules" ]; then
   npm install --production
 fi
 
+# R3 §c: Write real HEAD hash to .kit-commit (not stale 741b4d4)
+echo "Generating .kit-commit..."
+git rev-parse --short HEAD > .kit-commit
+
 # Create Windows ZIP
 echo "Building Windows ZIP..."
 WIN_DIR="$BUILD_DIR/carrefour-smartbill-kit-windows"
@@ -26,6 +30,8 @@ mkdir -p "$WIN_DIR"
 
 # Copy essential files
 cp -r bin src data profiles scripts test-data "$WIN_DIR/"
+# R3 §c: Exclude test-data/domfix/*.pem (self-signed test certs)
+rm -f "$WIN_DIR/test-data/domfix/key.pem" "$WIN_DIR/test-data/domfix/cert.pem"
 cp package.json package-lock.json .kit-commit .node-version "$WIN_DIR/"
 cp *.bat *.ps1 *.command *.sh "$WIN_DIR/" 2>/dev/null || true
 cp -r node_modules "$WIN_DIR/" 2>/dev/null || mkdir -p "$WIN_DIR/node_modules"

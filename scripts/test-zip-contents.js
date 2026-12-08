@@ -5,7 +5,7 @@ const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2'; // R3 §c
 const ARTIFACTS = '/opt/cursor/artifacts';
 const WIN_ZIP = path.join(ARTIFACTS, `carrefour-smartbill-kit-GENERIC-v${VERSION}-windows.zip`);
 const MAC_ZIP = path.join(ARTIFACTS, `carrefour-smartbill-kit-GENERIC-v${VERSION}-mac.zip`);
