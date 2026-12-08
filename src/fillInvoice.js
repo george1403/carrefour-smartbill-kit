@@ -1319,12 +1319,39 @@ async function run(profile, opts = {}) {
       await shot('10-adresa-livrare');
       if (issue) {
         s.guard.writeRe = /^\/nomenclator\/delivery-addresses\/[a-z_-]+\/?$/i;
-        await page.locator('.modal:visible a.btn-primary', { hasText: 'Adauga' }).first().click(); await page.waitForTimeout(3500);
+        // R9: the real no-address page keeps #client_delivery_address_input hidden (stale "Fara adresa de livrare"); SmartBill holds the selection in its own state.
+        // Verify by SmartBill's selected id (and the add response / server list), never by the hidden input's text.
+        const addRespPromise = page.waitForResponse(r => { try { return /^\/nomenclator\/delivery-addresses\/add\/?$/.test(new URL(r.url()).pathname); } catch { return false; } }, { timeout: 8000 }).catch(() => null);
+        await page.locator('.modal:visible a.btn-primary', { hasText: 'Adauga' }).first().click();
+        const addResp = await addRespPromise;
+        const addBody = addResp ? await addResp.json().catch(() => null) : null;
+        for (let i = 0; i < 16 && await page.locator('.modal:visible #mida-name').count(); i++) await page.waitForTimeout(500);   // modal closes on success
         s.guard.writeRe = null;
-        const cur = await page.inputValue('#client_delivery_address_input').catch(() => '');
-        const streetKey = String(order.store.street || '').slice(0, 12);
-        if (!(cur.includes(order.store.gln) || cur.includes(order.store.name) || (streetKey && cur.toUpperCase().includes(streetKey.toUpperCase())))) throw new Error(`Adresa de livrare nu s-a selectat dupa adaugare (acum: "${cur}")`);
-        result.deliveryAddress = 'adaugata la clientul Carrefour';
+        // proof 1 (works on the page that already has addresses): the VISIBLE input shows the new address
+        const cur = await page.inputValue('#client_delivery_address_input').catch(() => ''); const streetKey = String(order.store.street || '').slice(0, 12);
+        const inputProof = await addressInput.isVisible().catch(() => false) && (cur.includes(order.store.gln) || cur.includes(order.store.name) || (streetKey && cur.toUpperCase().includes(streetKey.toUpperCase())));
+        if (inputProof) result.deliveryAddress = 'adaugata la clientul Carrefour'; else {
+        const U = () => page.evaluate(() => { try { const u = window.SmartBill.require('js/src/issuing/delivery-address/utils'); return { sel: u.getSelectedDeliveryAddrId() }; } catch (e) { return { err: String(e) }; } });
+        const listNow = async () => page.evaluate(async ([cid, gln]) => new Promise(res => window.$.ajax({ url: '/nomenclator/delivery-addresses/get-list/', dataType: 'json', type: 'POST', cache: false, data: { clientId: cid } })
+          .done(r => res((r.addresses || []).filter(a => a.locationId === gln && !a.isDeleted))).fail(() => res([]))), [cfg.smartbill?.carrefourClientId || Number(((fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).carrefourClients : [])[0] || {}).raw?.col7) || 0, order.store.gln]).catch(() => []);
+        const blockAddr = async why => {
+          const modalText = await page.evaluate(() => [...document.querySelectorAll('.modal:visible')].map(m => m.innerText.replace(/\s+/g, ' ').trim().slice(0, 500)).join(' | ')).catch(() => '');
+          const state = await page.evaluate(() => { const i = document.querySelector('#client_delivery_address_input'); return JSON.stringify({ inputVisible: !!(i && i.offsetParent), inputValue: i && i.value, addLinkVisible: [...document.querySelectorAll('a:visible, a')].some(a => a.offsetParent && /Adauga adresa de livrare/i.test(a.textContent)) }); }).catch(() => '{}');
+          const html = await page.evaluate(() => document.querySelector('#client_name')?.closest('.row, .form-group, .panel-body')?.outerHTML || document.body.innerHTML.slice(0, 5000)).catch(() => '<failed to capture>');
+          const dump = path.join(out, '98-adresa-blocat.html'); fs.writeFileSync(dump, `<!-- ${why} | add-response: ${JSON.stringify(addBody)} | state: ${state} | modal: ${modalText} -->\n` + html, 'utf8');
+          throw Object.assign(new Error(`Adresa de livrare nu s-a putut adauga/selecta (${why}). ${modalText ? 'SmartBill spune: ' + modalText + '. ' : ''}Adauga manual o adresa la clientul CARREFOUR ROMANIA SA (Nomenclatoare > Clienti) si ruleaza din nou. Detalii salvate in ${dump}`), { code: 'NEEDS_HUMAN' });
+        };
+        if (addBody && addBody.successfully === false) await blockAddr(`SmartBill a refuzat adresa: ${addBody.errorText || addBody.message || 'fara motiv'}`);
+        if (await page.locator('.modal:visible #mida-name').count()) await blockAddr('fereastra de adaugare a ramas deschisa (adresa nesalvata)');
+        const created = (addBody && addBody.clientDeliveryAddress) || (await listNow())[0];
+        let u = await U(); const want = created && created.id;
+        if (!want) await blockAddr('adresa nu apare nici in raspunsul de salvare, nici in lista clientului');
+        if (String(u.sel) !== String(want)) {   // saved but not selected: use SmartBill's own setter, then re-verify
+          await page.evaluate(a => window.SmartBill.require('js/src/issuing/delivery-address/utils').setDeliveryAddress(a), created).catch(() => {});
+          await page.waitForTimeout(1200); u = await U();
+        }
+        if (String(u.sel) !== String(want)) await blockAddr(`adresa ${want} salvata dar neselectata (selectat=${u.sel}${u.err ? ', ' + u.err : ''})`);
+        result.deliveryAddress = 'adaugata la clientul Carrefour'; }
       } else { await page.locator('.modal:visible a.btn-secondary', { hasText: 'Renunta' }).first().click(); result.deliveryAddress = 'NEADAUGATA (fill-only: ar fi adaugata la emitere)'; }
     }
 
