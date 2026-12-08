@@ -512,33 +512,36 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
   // R2.4-e: record guard.blocked.length before click
   const blockedBefore = guard.blocked.length;
   
-  // Click save: a#add_product
-  const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('addProduct='), { timeout: 30000 }).catch(() => null);
-  await page.locator('a#add_product').click({ timeout: 10000 });
-  const resp = await respP;
-  await page.waitForTimeout(2000);
-  
-  guard.writeRe = originalWriteRe;
-  
-  // R2.4-e: check if write was blocked (guard.blocked grew)
-  if (guard.blocked.length > blockedBefore) {
-    const blocked = guard.blocked.slice(blockedBefore);
-    throw new Error(`[createProduct] Write blocked by guard: ${JSON.stringify(blocked.map(b => b.url))}`);
+  try {
+    // Click save: a#add_product
+    const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('addProduct='), { timeout: 30000 }).catch(() => null);
+    await page.locator('a#add_product').click({ timeout: 10000 });
+    const resp = await respP;
+    await page.waitForTimeout(2000).catch(() => {}); // R3: may throw if page closed by guard
+    
+    // R2.4-e: check if write was blocked (guard.blocked grew)
+    if (guard.blocked.length > blockedBefore) {
+      const blocked = guard.blocked.slice(blockedBefore);
+      throw new Error(`[createProduct] Write blocked by guard: ${JSON.stringify(blocked.map(b => b.url))}`);
+    }
+    
+    // Check response
+    if (!resp) {
+      throw new Error(`[createProduct] No response from SmartBill (save may have failed)`);
+    }
+    
+    const json = await resp.json().catch(() => null);
+    if (json && json.successfully === false) {
+      throw new Error(`[createProduct] SmartBill rejected: ${JSON.stringify(json)}`);
+    }
+    
+    log(`[createProduct] Created: ${plan.Denumire}`);
+    
+    return { created: true };
+  } finally {
+    // R3 E2c: always restore guard.writeRe, even if page closed or error thrown
+    guard.writeRe = originalWriteRe;
   }
-  
-  // Check response
-  if (!resp) {
-    throw new Error(`[createProduct] No response from SmartBill (save may have failed)`);
-  }
-  
-  const json = await resp.json().catch(() => null);
-  if (json && json.successfully === false) {
-    throw new Error(`[createProduct] SmartBill rejected: ${JSON.stringify(json)}`);
-  }
-  
-  log(`[createProduct] Created: ${plan.Denumire}`);
-  
-  return { created: true };
 }
 
 /**
@@ -645,33 +648,36 @@ async function fixProduct(page, guard, productId, fixes, { name = null, log = ()
   // R2.4-e: record guard.blocked.length before click (not timestamp comparison - at is ISO string)
   const blockedBefore = guard.blocked.length;
   
-  // Click .editBtn second time: "Salveaza produs"
-  const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('editProduct='), { timeout: 30000 }).catch(() => null);
-  await editBtn.click({ timeout: 10000 });
-  const resp = await respP;
-  await page.waitForTimeout(2000);
-  
-  guard.writeRe = originalWriteRe;
-  
-  // R2.4-e: check if write was blocked (guard.blocked grew)
-  if (guard.blocked.length > blockedBefore) {
-    const blocked = guard.blocked.slice(blockedBefore);
-    throw new Error(`[fixProduct] Write blocked by guard: ${JSON.stringify(blocked.map(b => b.url))}`);
+  try {
+    // Click .editBtn second time: "Salveaza produs"
+    const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('editProduct='), { timeout: 30000 }).catch(() => null);
+    await editBtn.click({ timeout: 10000 });
+    const resp = await respP;
+    await page.waitForTimeout(2000).catch(() => {}); // R3: may throw if page closed by guard
+    
+    // R2.4-e: check if write was blocked (guard.blocked grew)
+    if (guard.blocked.length > blockedBefore) {
+      const blocked = guard.blocked.slice(blockedBefore);
+      throw new Error(`[fixProduct] Write blocked by guard: ${JSON.stringify(blocked.map(b => b.url))}`);
+    }
+    
+    // Check response
+    if (!resp) {
+      throw new Error(`[fixProduct] No response from SmartBill (save may have failed)`);
+    }
+    
+    const json = await resp.json().catch(() => null);
+    if (json && json.successfully === false) {
+      throw new Error(`[fixProduct] SmartBill rejected: ${JSON.stringify(json)}`);
+    }
+    
+    log(`[fixProduct] Fixed product ${productId}`);
+    
+    return { fixed: true, productId, fixes };
+  } finally {
+    // R3 E1c: always restore guard.writeRe, even if page closed or error thrown
+    guard.writeRe = originalWriteRe;
   }
-  
-  // Check response
-  if (!resp) {
-    throw new Error(`[fixProduct] No response from SmartBill (save may have failed)`);
-  }
-  
-  const json = await resp.json().catch(() => null);
-  if (json && json.successfully === false) {
-    throw new Error(`[fixProduct] SmartBill rejected: ${JSON.stringify(json)}`);
-  }
-  
-  log(`[fixProduct] Fixed product ${productId}`);
-  
-  return { fixed: true, productId, fixes };
 }
 
 /**
