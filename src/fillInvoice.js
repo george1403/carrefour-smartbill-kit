@@ -951,6 +951,11 @@ async function run(profile, opts = {}) {
   const productMode = cfg.smartbill?.productMode || 'catalog';
   let products = fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).products || [] : [];
   const pinned = Object.fromEntries((cfg.products || []).filter(p => p.smartbillId).map(p => [p.ean, p.smartbillId]));
+  
+  // v0.2.2: productResolver for 'resolve' mode
+  const { normalizeCatalog, matchProduct: matchProductResolver } = productMode === 'resolve' ? require('./productResolver') : {};
+  const catalogNormalized = productMode === 'resolve' ? normalizeCatalog(products, log) : null;
+  
   // already invoiced at Carrefour (portal shows an invoice number): refuse before opening SmartBill
   if (order.invoicedAtCarrefour && String(order.invoicedAtCarrefour).trim())
     throw Object.assign(new Error(`Comanda ${order.orderNo} este deja facturata (factura ${order.invoicedAtCarrefour} inregistrata in portalul Carrefour). Nu o mai completez.`), { code: 'DUPLICATE', kind: 'issued' });
@@ -1005,7 +1010,7 @@ async function run(profile, opts = {}) {
       }
     }
     if (!m || m.ambiguous) throw Object.assign(new Error(`Produsul "${l.name}" (EAN ${l.ean}) ${m ? 'se potriveste cu mai multe produse din SmartBill: ' + m.ambiguous.join('; ') : 'nu exista in lista de produse SmartBill'}. Adauga-l in SmartBill (Nomenclatoare > Produse) cu acelasi cod EAN, apoi incearca din nou.`), { code: 'NEEDS_HUMAN' });
-    plan.lines.push({ ...l, smartbill: m, _sgrService: isSgrDepositLine(l) });
+    plan.lines.push({ ...l, smartbill: m, _pickedExisting: true, _sgrService: isSgrDepositLine(l) });
   }
   // automat/--issue: free text lines default to allowFreeText: true when productMode='free'
   const allowFreeForMode = productMode === 'free' || cfg.auto?.allowFreeText;
@@ -1393,17 +1398,33 @@ async function run(profile, opts = {}) {
 // draftOnly: "Spre salvare" creates a DRAFT (ciorna, no definitive number, not sent to SPV), its XML is previewed, and we STOP:
 // nothing is finalized; the draft is recorded in drafts.json (separate from the issue ledger). Drafts are never deleted by the kit.
 /** Draft e-Factura XML must carry: order no., delivery GLN, each line Name (BT-153) EXACTLY = Carrefour portal description, unitCode = data/carrefour.json unitCode (XPP).
- *  v0.2.0: mandatory BT-13 (order ref), BT-71 (delivery GLN 0088), BT-157 (EAN 0160 per line), BT-46 (buyer reg J40/7766/2007). */
+ *  v0.2.0: mandatory BT-13 (order ref), BT-71 (delivery GLN 0088), BT-157 (EAN 0160 per line), BT-46 (buyer reg J40/7766/2007).
+ *  v0.2.2: fix XML verification - strip comments/xmlns, use match() instead of RegExp.$1, add more checks. */
 const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function checkDraftXml(x, order, unitCode = 'XPP') {
-  const items = [...x.matchAll(/<cac:InvoiceLine\b[^>]*>([\s\S]*?)<\/cac:InvoiceLine>/g)].map(m => m[1]);
-  const names = items.map(b => ((b.match(/<cac:Item>[\s\S]*?<cbc:Name>([^<]*)<\/cbc:Name>/) || [])[1] || '').trim());
-  const units = items.map(b => (b.match(/<cbc:InvoicedQuantity[^>]*unitCode="([^"]+)"/) || [])[1] || null);
-  const qtys = items.map(b => parseFloat(((b.match(/<cbc:InvoicedQuantity[^>]*>([^<]*)<\/cbc:InvoicedQuantity>/) || [])[1] || '').replace(',', '.')));
+  // Strip XML comments and empty xmlns attributes
+  const xml = x.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+xmlns=""/g, '');
+  
+  const items = [...xml.matchAll(/<cac:InvoiceLine\b[^>]*>([\s\S]*?)<\/cac:InvoiceLine>/g)].map(m => m[1]);
+  const names = items.map(b => {
+    const m = b.match(/<cac:Item>[\s\S]*?<cbc:Name>([^<]*)<\/cbc:Name>/);
+    return m ? m[1].trim() : '';
+  });
+  const units = items.map(b => {
+    const m = b.match(/<cbc:InvoicedQuantity[^>]*unitCode="([^"]+)"/);
+    return m ? m[1] : null;
+  });
+  const qtys = items.map(b => {
+    const m = b.match(/<cbc:InvoicedQuantity[^>]*>([^<]*)<\/cbc:InvoicedQuantity>/);
+    return m ? parseFloat(m[1].replace(',', '.')) : NaN;
+  });
   const prices = items.map(b => {
-    const net = (b.match(/<cbc:PriceAmount[^>]*>([^<]*)<\/cbc:PriceAmount>/) || [])[1];
-    const line = (b.match(/<cbc:LineExtensionAmount[^>]*>([^<]*)<\/cbc:LineExtensionAmount>/) || [])[1];
-    return { net: parseFloat(String(net || '').replace(',', '.')), line: parseFloat(String(line || '').replace(',', '.')) };
+    const netM = b.match(/<cbc:PriceAmount[^>]*>([^<]*)<\/cbc:PriceAmount>/);
+    const lineM = b.match(/<cbc:LineExtensionAmount[^>]*>([^<]*)<\/cbc:LineExtensionAmount>/);
+    return {
+      net: netM ? parseFloat(netM[1].replace(',', '.')) : NaN,
+      line: lineM ? parseFloat(lineM[1].replace(',', '.')) : NaN,
+    };
   });
   const want = order.lines.map(l => xmlEsc(String(l.name).trim()));
   const linesWithQty = order.lines.filter(l => l.qty != null && Number(l.qty) > 0);
@@ -1425,29 +1446,73 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
   });
   
   // v0.2.0: mandatory e-Factura fields for Carrefour
-  const bt13OrderRef = /<cac:OrderReference>\s*<cbc:ID>([^<]*)<\/cbc:ID>/.test(x) && RegExp.$1.trim();
-  const bt71DeliveryId = /<cac:Delivery>[\s\S]*?<cac:DeliveryLocation>[\s\S]*?<cac:PartyIdentification>\s*<cbc:ID\s+schemeID="0088">([^<]*)<\/cbc:ID>/.test(x) && RegExp.$1.trim();
-  const bt46BuyerReg = /<cac:AccountingCustomerParty>[\s\S]*?<cbc:CompanyID>([^<]*)<\/cbc:CompanyID>/.test(x) && RegExp.$1.includes('J40');
+  // v0.2.2: fix BT-13 to match OrderReference with optional xmlns, BT-71 direct DeliveryLocation/ID
+  const bt13Match = xml.match(/<cac:OrderReference(?:\s[^>]*)?>[\s\S]*?<cbc:ID>([^<]*)<\/cbc:ID>/);
+  const bt13OrderRef = bt13Match ? bt13Match[1].trim() : null;
+  
+  // BT-71: DeliveryLocation > <cbc:ID schemeID="0088">GLN</cbc:ID> directly (no PartyIdentification wrapper)
+  const bt71Match = xml.match(/<cac:DeliveryLocation>[\s\S]*?<cbc:ID\s+schemeID="0088">([^<]*)<\/cbc:ID>/);
+  const bt71DeliveryId = bt71Match ? bt71Match[1].trim() : null;
+  
+  // BT-46: buyer PartyIdentification ID J40/... (separate from CompanyID RO...)
+  const bt46Match = xml.match(/<cac:AccountingCustomerParty>[\s\S]*?<cac:PartyIdentification>[\s\S]*?<cbc:ID>([^<]*J40[^<]*)<\/cbc:ID>/);
+  const bt46BuyerReg = bt46Match ? bt46Match[1] : null;
   const bt157Eans = items.map(b => {
-    const match = b.match(/<cac:Item>[\s\S]*?<cac:StandardItemIdentification>\s*<cbc:ID\s+schemeID="0160">([^<]*)<\/cbc:ID>/);
-    return match ? match[1].trim() : null;
+    const m = b.match(/<cac:Item>[\s\S]*?<cac:StandardItemIdentification>[\s\S]*?<cbc:ID\s+schemeID="0160">([^<]*)<\/cbc:ID>/);
+    return m ? m[1].trim() : null;
   });
   const eansMissing = order.lines.filter((l, i) => l.ean && !bt157Eans[i]).map((l, i) => `linia ${i + 1} ${l.name} (EAN ${l.ean})`);
+  
+  // v0.2.2: Additional checks - BT-156 (buyer item id = Carrefour code), due date, series/number, totals
+  const bt156ItemIds = items.map(b => {
+    const m = b.match(/<cac:BuyersItemIdentification>[\s\S]*?<cbc:ID>([^<]*)<\/cbc:ID>/);
+    return m ? m[1].trim() : null;
+  });
+  const bt156Missing = order.lines.filter((l, i) => l.carrefourCode && bt156ItemIds[i] !== String(l.carrefourCode)).map((l, i) => `linia ${i + 1} ${l.name} (CF ${l.carrefourCode})`);
+  
+  // Check series and number present
+  const seriesMatch = xml.match(/<cbc:ID>([^<]+)<\/cbc:ID>/);
+  const seriesNumber = seriesMatch ? seriesMatch[1] : null;
+  
+  // Check due date = issue date + dueDays (default 7)
+  const issueDateMatch = xml.match(/<cbc:IssueDate>(\d{4}-\d{2}-\d{2})<\/cbc:IssueDate>/);
+  const dueDateMatch = xml.match(/<cbc:DueDate>(\d{4}-\d{2}-\d{2})<\/cbc:DueDate>/);
+  const dueDays = order.dueDays || 7;
+  let dueDateOk = false;
+  if (issueDateMatch && dueDateMatch) {
+    const issueDate = new Date(issueDateMatch[1]);
+    const dueDate = new Date(dueDateMatch[1]);
+    const diff = Math.round((dueDate - issueDate) / (1000 * 60 * 60 * 24));
+    dueDateOk = diff === dueDays;
+  }
 
-  const out = { [String(order.orderNo).replace(/^0+/, '')]: x.includes(String(order.orderNo).replace(/^0+/, '')), [order.store.gln]: x.includes(String(order.store.gln)),
-    [`linii=${want.length}`]: items.length === want.length, 'nume linie = descriere Carrefour (BT-153)': want.length > 0 && want.every(w => names.includes(w)),
+  const out = { 
+    [String(order.orderNo).replace(/^0+/, '')]: xml.includes(String(order.orderNo).replace(/^0+/, '')), 
+    [order.store.gln]: xml.includes(String(order.store.gln)),
+    [`linii=${want.length}`]: items.length === want.length, 
+    'nume linie = descriere Carrefour (BT-153)': want.length > 0 && want.every(w => names.includes(w)),
     [`U.M. ${unitCode}`]: units.length > 0 && units.every(u => u === unitCode),
-    'BT-13 (order ref)': !!bt13OrderRef, 'BT-71 (delivery GLN 0088)': !!bt71DeliveryId,
-    'BT-46 (buyer J40)': !!bt46BuyerReg, 'BT-157 (EAN 0160 toate liniile)': eansMissing.length === 0 };
+    'BT-13 (order ref)': !!bt13OrderRef && bt13OrderRef === String(order.orderNo).replace(/^0+/, ''),
+    'BT-71 (delivery GLN 0088)': !!bt71DeliveryId && bt71DeliveryId === String(order.store.gln),
+    'BT-46 (buyer J40)': !!bt46BuyerReg,
+    'BT-156 (buyer item id)': bt156Missing.length === 0,
+    'BT-157 (EAN 0160 toate liniile)': eansMissing.length === 0,
+    'series/number': !!seriesNumber,
+    'due date': dueDateOk,
+  };
   if (linesWithQty.length) out['cantitati = comanda'] = qtyOk;
   if (linesWithPrice.length) out['preturi = comanda'] = priceOk;
   
   // v0.2.0: fail fast if mandatory Carrefour fields are missing
   const errors = [];
   if (!bt13OrderRef) errors.push('BT-13 (OrderReference/ID) lipseste - Carrefour cere numarul comenzii');
+  else if (bt13OrderRef !== String(order.orderNo).replace(/^0+/, '')) errors.push(`BT-13 (OrderReference/ID) gresit: asteptat ${order.orderNo}, gasit ${bt13OrderRef}`);
   if (!bt71DeliveryId) errors.push('BT-71 (Delivery GLN schemeID=0088) lipseste - Carrefour cere GLN-ul magazinului');
-  if (!bt46BuyerReg) errors.push('BT-46 (CompanyID J40) lipseste - Carrefour cere J40/7766/2007');
+  else if (bt71DeliveryId !== String(order.store.gln)) errors.push(`BT-71 (DeliveryLocation GLN) gresit: asteptat ${order.store.gln}, gasit ${bt71DeliveryId}`);
+  if (!bt46BuyerReg) errors.push('BT-46 (PartyIdentification ID J40) lipseste - Carrefour cere J40/7766/2007');
   if (eansMissing.length) errors.push(`BT-157 (EAN schemeID=0160) lipseste pe ${eansMissing.length} linii: ${eansMissing.slice(0, 3).join(', ')}${eansMissing.length > 3 ? ` +${eansMissing.length - 3}` : ''}`);
+  if (!seriesNumber) errors.push('Serie/numar factura lipseste');
+  if (!dueDateOk) errors.push(`Data scadenta gresita: asteptata ${dueDays} zile de la emitere`);
   if (errors.length) throw Object.assign(new Error(`XML e-Factura incomplet, Carrefour va respinge factura: ${errors.join('; ')}. Verifica configurarea campurilor e-Factura in SmartBill.`), { code: 'NEEDS_HUMAN', xmlErrors: errors });
   
   return out;

@@ -41,17 +41,25 @@ function writeEnv(file, vals) {
 
 const slug = s => String(s || 'firma').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\b(srl|sa|pfa|ii|if)\b/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || 'firma';
 const digits = s => String(s || '').replace(/\D/g, '');
+const gtin = s => { const d = digits(s).replace(/^0+/, ''); return (d.length >= 8 && d.length <= 14) ? d : null; };
 
 function matchProducts(sbProducts, cfProducts) {
-  // SmartBill nomenclator rows are objects keyed by table header (Denumire, Cod, ...). Match by EAN in any cell, else by name.
+  // v0.2.2: fix EAN comparison (strip leading zeros), remove substring name fallback
   const norm = s => String(s || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Z0-9]+/g, ' ').trim();
   return cfProducts.map(p => {
-    const byEan = p.ean && sbProducts.find(r => Object.values(r).some(v => digits(v) === p.ean));
-    const byName = !byEan && sbProducts.find(r => { const n = norm(r.Denumire || r.Nume || Object.values(r)[1]); return n && (n === norm(p.name) || norm(p.name).includes(n) || n.includes(norm(p.name))); });
-    const sb = byEan || byName || null;
+    // Match by EAN (GTIN-normalized: strip leading zeros)
+    const pEan = gtin(p.ean);
+    const byEan = pEan && sbProducts.find(r => Object.values(r).some(v => gtin(v) === pEan));
+    
+    // Match by Carrefour code (exact, case-insensitive)
+    const pCode = p.carrefourCode ? String(p.carrefourCode).trim().toUpperCase() : null;
+    const byCode = !byEan && pCode && sbProducts.find(r => Object.values(r).some(v => String(v || '').trim().toUpperCase() === pCode));
+    
+    // v0.2.2: NO name fallback (fuzzy matching removed)
+    const sb = byEan || byCode || null;
     return { ean: p.ean, carrefourCode: p.carrefourCode, carrefourName: p.name, unit: p.unit, vat: p.vat, price: p.lastPrice,
       smartbillName: sb ? (sb.Denumire || sb.Nume || Object.values(sb)[0]) : null, smartbillCode: sb ? (sb.Cod || null) : null,
-      match: byEan ? 'EAN' : byName ? 'nume' : 'NEGASIT' };
+      match: byEan ? 'EAN' : byCode ? 'cod_CF' : 'NEGASIT' };
   });
 }
 
@@ -199,6 +207,20 @@ async function run({ dryRun = false } = {}) {
   const stores = (cfData.stores || []).map(s => ({ ...s, ...(storeTable[s.gln] ? { address: storeTable[s.gln] } : { addressMissing: true }) }));
   const products = matchProducts(sb.products || [], cfData.products || []);
 
+  // v0.2.2: choose productMode based on match results
+  // 'resolve': products exist but none match by EAN/CF (generic suppliers, needs resolver)
+  // 'catalog': legacy mode for delios/pure-therapy (has EAN matches)
+  // Default: 'resolve' for generic profiles
+  const hasMatches = products.some(p => p.match === 'EAN' || p.match === 'cod_CF');
+  const hasProducts = (sb.products || []).length > 0;
+  let productMode = 'resolve'; // v0.2.2 default
+  
+  // Keep 'catalog' for specific legacy profiles (delios, pure-therapy)
+  const isLegacyProfile = name && /delios|pure-therapy|puretherapy/i.test(name);
+  if (isLegacyProfile || (hasProducts && hasMatches)) {
+    productMode = 'catalog';
+  }
+  
   const cfg = {
     _generated: `setup ${new Date().toISOString()} — nu e nevoie sa editezi acest fisier; ruleaza din nou setup sau discover.`,
     envFile: '.env',
@@ -208,7 +230,7 @@ async function run({ dryRun = false } = {}) {
       carrefourClientExists: (sb.carrefourClients || []).length > 0,
       carrefourClientId: Number(((sb.carrefourClients || [])[0] || {}).raw?.col7) || null,
       carrefourUnit: null, useOrderSellerCode: false, carrefourLineName: true,
-      productMode: 'catalog', sgr: 'on' },
+      productMode, sgr: 'on', nomenclatorAutoCreate: productMode === 'resolve' },
     carrefour: { ...carrefour, supplierAccountId: expectedSupplierCode || null, expectedSupplierCode, supplierGln: sb.company?.cif ? '22' + digits(sb.company.cif).padStart(11, '0') : null,
       _supplierGlnNote: 'derivat din CUI (22 + CUI pe 11 cifre); verifica in portalul Carrefour' },
     stores, products, carrefourPortal: cfData.error ? { status: 'NECITIT', error: cfData.error } : { status: 'ok', orders: (cfData.orders || []).length, at: cfData.at },

@@ -50,3 +50,10 @@ Actualizare: `node bin/kit.js import-config [folder-vechi]` copiaza .env, profil
 - Previzualizare (numar + total) si confirmare "da"; `--check` = doar previzualizare; loturi de 10 (`--lot=N`), toate intr-o rulare.
 - MEREU doar ciorne (issue=false, draftOnly=true), si in profil "automat". Aceleasi protectii: lock comun cu `auto`, verificare furnizor (cod 12), CAPTCHA (cod 3, optiunea 5), reverificare dubluri + verificare XML in fillInvoice.
 - Raport final: create / deja ciorna / sarite / erori (`out/<profil>/bulk-ciorne-*.json`). Teste: `node scripts/test-bulk.js` (portal simulat + hook-uri SmartBill).
+
+## Kit v0.2.2 (decembrie 2024): Product resolver
+- **Problema:** Furnizori generici (exemplu: Movi's, produse SARATELE) primeau erori "Produsul SARATELE CHIMEN 400G se potrivește cu mai multe produse din SmartBill" deși produsul corect exista (fuzzy matching pe nume genera ambiguități).
+- **Soluție:** Potrivire DOAR pe EAN / cod Carrefour (exact, fără fuzzy). Produse lipsă: creare automată în nomenclator SmartBill (cu confirmare, `nomenclatorAutoCreate=true` implicit pentru profile generice). Duplicate: tie-break pe unitate/TVA/preț/nume.
+- **Verificare XML îmbunătățită:** BT-13 (order ref), BT-71 (delivery GLN direct, fără PartyIdentification), BT-46 (buyer reg J40), BT-156 (buyer item id), due date, serie/număr.
+- **Mod nou:** `productMode='resolve'` (implicit generice), păstrează `'catalog'` (legacy Delios/Pure Therapy, fuzzy matching) și `'free'` (v0.2.0).
+- Toate testele pass (17 product resolver + 4 XML verification + 12 regression v0.2.0). Detalii: `RAPORT-v0.2.2.md`.

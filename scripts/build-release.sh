@@ -1,8 +1,8 @@
 #!/bin/bash
-# Build release ZIPs for v0.2.0
+# Build release ZIPs for v0.2.2
 set -e
 
-VERSION="0.2.1"
+VERSION="0.2.2"
 BUILD_DIR="/tmp/kit-build-$$"
 ARTIFACTS="/opt/cursor/artifacts"
 
@@ -25,7 +25,7 @@ WIN_DIR="$BUILD_DIR/carrefour-smartbill-kit-windows"
 mkdir -p "$WIN_DIR"
 
 # Copy essential files
-cp -r bin src data profiles scripts "$WIN_DIR/"
+cp -r bin src data profiles scripts test-data "$WIN_DIR/"
 cp package.json package-lock.json .kit-commit .node-version "$WIN_DIR/"
 cp *.bat *.ps1 *.command *.sh "$WIN_DIR/" 2>/dev/null || true
 cp -r node_modules "$WIN_DIR/" 2>/dev/null || mkdir -p "$WIN_DIR/node_modules"
