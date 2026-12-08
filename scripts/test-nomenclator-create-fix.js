@@ -115,7 +115,9 @@ await T('C04', 'planAutoCreate: generates correct plan', () => {
   
   assert(plan.Denumire === 'SARATELE CHIMEN 400G', 'Denumire');
   assert(plan.Cod === '739113583031', 'Cod = EAN');
-  assert(plan.Descriere === '14534188', 'Descriere = CF code');
+  // v0.2.2 PR7-REVIEW: Descriere includes BOTH EAN and CF code
+  assert(plan.Descriere.includes('739113583031'), 'Descriere includes EAN');
+  assert(plan.Descriere.includes('14534188'), 'Descriere includes CF code');
   assert(plan['Cota TVA'] === '11%', 'VAT');
   assert(plan.Pret === 10.5, 'Price');
   assert(plan.Moneda === 'RON', 'Currency');
@@ -135,7 +137,8 @@ await T('C05', 'planAutoCreate: fallback to CF code if no EAN', () => {
   const plan = planAutoCreate(line, {}, () => {});
   
   assert(plan.Cod === 'CF123', 'Cod = CF code when no EAN');
-  assert(plan.Descriere === 'CF123', 'Descriere = CF code');
+  // v0.2.2 PR7-REVIEW: Descriere = CF code only when no EAN
+  assert(plan.Descriere === 'CF CF123', 'Descriere = "CF CF123" when no EAN');
   
   return 'fallback to CF code works';
 });
