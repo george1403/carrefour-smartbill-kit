@@ -21,9 +21,12 @@ function T(id, name, fn) {
 
 const assert = (c, m) => { if (!c) throw new Error(m); };
 
-// Mock checkDraftXml from fillInvoice
-const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function checkDraftXml(x, order, unitCode = 'XPP') {
+// v0.2.2 PR7-REVIEW: use REAL checkDraftXml from src/fillInvoice.js (already exported)
+const { checkDraftXml } = require('../src/fillInvoice');
+
+// OLD MOCK (removed per PR7-REVIEW):
+/*
+function checkDraftXml_OLD(x, order, unitCode = 'XPP') {
   // Strip XML comments and empty xmlns attributes
   const xml = x.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+xmlns=""/g, '');
   
@@ -90,10 +93,12 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
   
   return { bt13OrderRef, bt71DeliveryId, bt46BuyerReg, seriesNumber, dueDateOk };
 }
+*/
 
 const ROOT = path.join(__dirname, '..');
 
 // === Tests ===
+// v0.2.2 PR7-REVIEW: real checkDraftXml returns object with boolean keys
 T('X01', 'Valid Carrefour XML passes all checks', () => {
   const xml = fs.readFileSync(path.join(ROOT, 'test-data', 'xml-valid-carrefour.xml'), 'utf8');
   const order = {
@@ -103,12 +108,13 @@ T('X01', 'Valid Carrefour XML passes all checks', () => {
     dueDays: 7,
   };
   
-  const result = checkDraftXml(xml, order);
-  assert(result.bt13OrderRef === '206008', 'BT-13 order ref');
-  assert(result.bt71DeliveryId === '2200000123456', 'BT-71 delivery GLN');
-  assert(result.bt46BuyerReg === 'J40/7766/2007', 'BT-46 buyer reg');
-  assert(result.seriesNumber === 'TEST123456', 'series/number');
-  assert(result.dueDateOk === true, 'due date');
+  const result = checkDraftXml(xml, order, 'XPP', 'TEST');
+  assert(result['BT-13 (order ref)'] === true, 'BT-13 order ref');
+  assert(result['BT-71 (delivery GLN 0088)'] === true, 'BT-71 delivery GLN');
+  assert(result['BT-46 (buyer J40)'] === true, 'BT-46 buyer reg');
+  assert(result['series/number'] === true, 'series/number');
+  assert(result['due date'] === true, 'due date');
+  assert(Object.values(result).every(v => v === true), 'all checks pass');
   
   return 'all BT fields verified';
 });
@@ -124,9 +130,10 @@ T('X02', 'XML with missing BT-13 fails', () => {
   
   try {
     checkDraftXml(xml, order);
-    throw new Error('Should have failed');
+    throw new Error('Should have thrown');
   } catch (e) {
     assert(e.message.includes('BT-13'), 'BT-13 error');
+    assert(e.code === 'NEEDS_HUMAN', 'NEEDS_HUMAN code');
     return 'BT-13 missing detected';
   }
 });
@@ -142,9 +149,10 @@ T('X03', 'XML with wrong order number fails', () => {
   
   try {
     checkDraftXml(xml, order);
-    throw new Error('Should have failed');
+    throw new Error('Should have thrown');
   } catch (e) {
-    assert(e.message.includes('asteptat 999999'), 'wrong order number');
+    assert(e.message.includes('BT-13'), 'BT-13 error');
+    assert(e.message.includes('999999') || e.message.includes('gresit'), 'order mismatch');
     return 'wrong order number detected';
   }
 });
@@ -181,8 +189,8 @@ T('X04', 'XML with comments and xmlns stripped correctly', () => {
     dueDays: 7,
   };
   
-  const result = checkDraftXml(xmlWithComments, order);
-  assert(result.bt13OrderRef === '206008', 'BT-13 found after stripping');
+  const result = checkDraftXml(xmlWithComments, order, 'XPP', 'TEST');
+  assert(result['BT-13 (order ref)'] === true, 'BT-13 found after stripping');
   
   return 'comments and xmlns stripped';
 });
