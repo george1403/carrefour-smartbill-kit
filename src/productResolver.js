@@ -135,13 +135,26 @@ function normalizeCatalog(rows, log = () => {}) {
     const sku = skuCol && row[skuCol] ? String(row[skuCol]).trim() : null;
     
     // Extract codes from ALL columns that look like codes (for matching)
+    // R3.7-1: tokenize cells to handle "EAN 739113583999 CF 14534999" format
     const codes = [];
     for (const [col, val] of Object.entries(row)) {
       if (!val) continue;
       const raw = String(val).trim();
+      
+      // Try whole value first (for single-code cells)
       if (isCodeLike(raw)) {
         const g = gtin(raw);
         codes.push({ col, raw, gtin: g });
+      } else {
+        // Tokenize: split on non-alphanumeric, check each token
+        const tokens = raw.split(/[^A-Za-z0-9]+/).filter(t => t.length >= 6);
+        for (const token of tokens) {
+          const g = gtin(token);
+          // Accept as code if: valid GTIN, or 8 digits (Carrefour code pattern)
+          if (g || /^\d{8}$/.test(token)) {
+            codes.push({ col, raw: token, gtin: g });
+          }
+        }
       }
     }
     
@@ -455,12 +468,22 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
   
   // Fill fields (real IDs from DOM dump)
   await page.locator('#add_product_name').fill(plan.Denumire);
-  await page.locator('#add_product_description').fill(plan.Descriere || '');
   
-  // Code field: only visible if account uses product codes
+  // R3.7-1: Account shape determines Cod/Descriere usage
+  // WITH Cod field: Cod=EAN, Descriere="EAN xxx CF yyy"
+  // WITHOUT Cod field (partner): Cod empty, Descriere=CF code only (partner convention)
   const codeField = page.locator('#product_code');
-  if (await codeField.isVisible().catch(() => false)) {
+  const hasCodeField = await codeField.isVisible().catch(() => false);
+  
+  if (hasCodeField) {
+    // Account uses Cod field: EAN in Cod, full "EAN xxx CF yyy" in Descriere
     await codeField.fill(plan.Cod || '');
+    await page.locator('#add_product_description').fill(plan.Descriere || '');
+  } else {
+    // Account without Cod field: Carrefour code only in Descriere (partner convention)
+    // Extract CF code from plan.Descriere or use plan.Cod as fallback
+    const carrefourCode = plan.Descriere?.match(/CF\s+(\d+)/)?.[1] || plan.Cod || '';
+    await page.locator('#add_product_description').fill(carrefourCode);
   }
   
   // Price (required >0)
@@ -670,41 +693,28 @@ async function verifyProductCreated(page, line, { log = () => {} } = {}) {
   const prod = await readList(page, '/nomenclator/produse/', '/nomenclator/produse/ajax/', { length: 2000 });
   const products = rowsToObjects(prod);
   
-  // Normalize and match by EAN OR CF code
+  // R3.7-1: Use matchProduct for consistent matching logic (not includes())
   const catalog = normalizeCatalog(products, log);
-  const lineGtin = gtin(line.ean);
-  const lineCfCode = line.carrefourCode;
+  const result = matchProduct(line, catalog, log);
   
-  if (!lineGtin && !lineCfCode) {
-    throw new Error(`[verifyProductCreated] Cannot verify: line has no valid EAN or CF code (EAN=${line.ean}, CF=${lineCfCode})`);
-  }
-  
-  // Match by EAN or CF code (in any code cell) + name similarity
-  const matches = catalog.filter(p => {
-    const hasEan = lineGtin && p.codes.some(c => c.gtin === lineGtin);
-    const hasCfCode = lineCfCode && p.codes.some(c => c.raw && c.raw.includes(lineCfCode));
-    const nameSimilar = p.name && line.name && norm(p.name).includes(norm(line.name).split(/\s+/)[0]);
-    return (hasEan || hasCfCode) && nameSimilar;
-  });
-  
-  if (matches.length === 0) {
+  if (result.match === 'missing') {
     throw Object.assign(
-      new Error(`[verifyProductCreated] STOP: Re-read found 0 products matching EAN ${line.ean} or CF ${lineCfCode} for "${line.name}". Create may have failed.`),
+      new Error(`[verifyProductCreated] STOP: Re-read found 0 products matching EAN ${line.ean} or CF ${line.carrefourCode} for "${line.name}". Create may have failed.`),
       { code: 'NEEDS_HUMAN' }
     );
   }
   
-  if (matches.length > 1) {
-    const ids = matches.map(p => `${p.id} ${p.name}`).join(', ');
+  if (result.match === 'ambiguous') {
+    const ids = result.candidates.map(p => `${p.id} ${p.name}`).join(', ');
     throw Object.assign(
-      new Error(`[verifyProductCreated] STOP: Re-read found ${matches.length} products matching EAN ${line.ean} or CF ${lineCfCode}: ${ids}. Duplicates exist.`),
+      new Error(`[verifyProductCreated] STOP: Re-read found ${result.candidates.length} products matching: ${ids}. Duplicates exist.`),
       { code: 'NEEDS_HUMAN' }
     );
   }
   
-  log(`[verifyProductCreated] ✓ Verified: exactly 1 product found (ID ${matches[0].id})`);
+  log(`[verifyProductCreated] ✓ Verified: ${result.match} match (ID ${result.chosen.id})`);
   
-  return matches[0];
+  return result.chosen;
 }
 
 module.exports = {
