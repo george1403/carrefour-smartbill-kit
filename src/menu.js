@@ -87,8 +87,9 @@ async function bulk(exec, yes) {
     const rc = exec(['bulk-ciorne', '--check'], { KIT_BULK_SUMMARY: sum }, false); if (rc !== 0) return rc;
     let todo = 0; try { todo = JSON.parse(fs.readFileSync(sum, 'utf8')).todo; } catch {}
     if (!todo) { console.log(c.ok('Nimic de facut:') + ' toate comenzile au deja factura sau ciorna.'); return 0; }
+    // Alexandru §3: after own confirmation, pass --yes (not env, which testenv ignores)
     if (!(await yes(`\nCreez ${todo} ciorne in SmartBill (NU se emite nicio factura)?`))) { console.log(c.warn('Nu ai confirmat cu "da": nu am creat nimic.')); return 0; }
-    return exec(['bulk-ciorne'], { KIT_BULK_CONFIRM: 'da' }, false);
+    return exec(['bulk-ciorne', '--yes'], {}, false);
   } finally { try { fs.unlinkSync(sum); } catch {} }
 }
 /** Option 8: nothing is imported unless the person confirms the exact source folder. */

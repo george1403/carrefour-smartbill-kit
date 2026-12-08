@@ -23,10 +23,11 @@ const ESC = /\x1b\[/;
     const m = Object.fromEntries(menu.ITEMS.map(i => [i[0], i[2]('1')]));
     const exp = { 1: 'orders', 2: 'ciorna', 3: 'preview', 4: 'auto', 5: 'login-carrefour', 6: 'setup', 7: 'selftest', 8: 'import-config', 9: 'bulk-ciorne', 10: 'bulk-ciorne', 11: 'schedule', 12: 'discover', 13: 'support', 14: 'repair', 15: 'uninstall' };
     for (const [k, v] of Object.entries(exp)) assert(m[k] && m[k][0] === v, k); assert(m[10].includes('--check') && !m[9].includes('--check')); assert(menu.ITEMS.find(i => i[0] === '11')[2]('opreste').includes('--remove')); return '15 optiuni'; });
+  // R7 §2: menu.js now passes --yes instead of KIT_BULK_CONFIRM env
   await T('X4', 'Optiunea 9: lista fara tastatura, "da" cerut in meniu, apoi creare cu raspunsul dat (fara stdin in proces)', async () => {
     const run = async (todo, answer) => { const calls = []; const exec = (a, env, stdin) => { calls.push({ a, env, stdin }); if (env.KIT_BULK_SUMMARY) fs.writeFileSync(env.KIT_BULK_SUMMARY, JSON.stringify({ todo })); return 0; };
       const rc = await menu.bulk(exec, async () => answer); return { rc, calls }; };
-    let r = await run(3, true); assert(r.rc === 0 && r.calls.length === 2 && r.calls[0].a.includes('--check') && r.calls[0].stdin === false && r.calls[1].env.KIT_BULK_CONFIRM === 'da' && r.calls[1].stdin === false, JSON.stringify(r.calls));
+    let r = await run(3, true); assert(r.rc === 0 && r.calls.length === 2 && r.calls[0].a.includes('--check') && r.calls[0].stdin === false && r.calls[1].a.includes('--yes') && !r.calls[1].env.KIT_BULK_CONFIRM && r.calls[1].stdin === false, JSON.stringify(r.calls));
     r = await run(3, false); assert(r.calls.length === 1, 'nu -> creare'); r = await run(0, true); assert(r.calls.length === 1, '0 -> creare'); return 'da / nu / nimic de facut'; });
   await T('X5', 'Meniu cu raspunsuri trimise (fara fereastra): optiune gresita, 7, 0 -> mesaje clare, GATA, fara coduri de culoare', () => {
     const r = spawnSync(process.execPath, [KIT, 'menu'], { input: '99\n7\n0\n', encoding: 'utf8', timeout: 120000, env: { ...process.env, NO_COLOR: '', FORCE_COLOR: '' } });

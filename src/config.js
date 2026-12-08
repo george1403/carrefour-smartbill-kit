@@ -40,6 +40,24 @@ function loadProfile(name) {
   let cfg; try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) {
     if (e.code && /^E[A-Z]+$/.test(e.code)) throw e;
     throw Object.assign(new Error(`Fisierul de configurare profiles/${profileName}.json este deteriorat (nu se poate citi). Alege optiunea 6 (Configurare) ca sa-l refaci; datele vechi raman in out/.`), { code: 'CONFIG' }); }
+  
+  // R2.4-g: Migrate generic profiles from catalog to resolve mode
+  // R3 §d: use stderr for init logs (no log param available at loadProfile)
+  const log = msg => process.stderr.write(msg + '\n');
+  const isLegacyProfile = profileName && /delios|pure-therapy|puretherapy/i.test(profileName);
+  if (!isLegacyProfile && cfg.smartbill?.productMode === 'catalog') {
+    log(`[config] Migrating profile ${profileName} from 'catalog' to 'resolve' mode (generic profiles use code-only matching)`);
+    const backup = `${file}.backup-${Date.now()}`;
+    fs.copyFileSync(file, backup);
+    cfg.smartbill.productMode = 'resolve';
+    // Set nomenclatorAutoCreate based on owner's preference (R2.4-h: explicit opt-in for generic)
+    if (cfg.smartbill.nomenclatorAutoCreate == null) {
+      cfg.smartbill.nomenclatorAutoCreate = true; // Default ON for generic profiles
+    }
+    fs.writeFileSync(file, JSON.stringify(cfg, null, 2), 'utf8');
+    log(`[config] Migration complete; backup saved to ${backup}`);
+  }
+  
   // relative envFile is relative to the kit folder (Task Scheduler / launchd start in another folder)
   const envFile = cfg.envFile ? path.resolve(ROOT, expand(cfg.envFile)) : path.join(ROOT, '.env');
   if (cfg.orderSource?.type === 'carrefour-portal' && !cfg.smartbill?.series) throw Object.assign(new Error('Profilul nu are seria de factura aleasa. Alege optiunea 6 (Configurare).'), { code: 'CONFIG' });

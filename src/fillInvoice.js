@@ -700,13 +700,40 @@ async function fillFreeTextProduct(page, l, i, result) {
     line: i + 1, name: l.name, code: await page.inputValue('#product_code'), sgrFallback: !!l._sgrFreeTextFallback,
   });
 }
-async function setDate(page, prefix, iso) {
+// Alexandru §4: due date read-back and retry (SmartBill may reset to client default)
+async function setDate(page, prefix, iso, { retries = 3, log = () => {} } = {}) {
   const { d, m, y } = dmy(iso);
-  for (const [k, val] of [['day', d], ['month', m], ['year', y]]) {
-    const sel = prefix ? `#${prefix}_${k}` : `#${k}`;
-    await page.locator(sel).fill(val); await page.locator(sel).dispatchEvent('change');
+  for (let attempt = 1; attempt <= retries; attempt++) {
+    for (const [k, val] of [['day', d], ['month', m], ['year', y]]) {
+      const sel = prefix ? `#${prefix}_${k}` : `#${k}`;
+      await page.locator(sel).fill(val); await page.locator(sel).dispatchEvent('change');
+    }
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(1500); // Wait for SmartBill's async recalculation
+    
+    // Read back
+    const readBack = {};
+    for (const k of ['day', 'month', 'year']) {
+      const sel = prefix ? `#${prefix}_${k}` : `#${k}`;
+      readBack[k] = await page.inputValue(sel).catch(() => '');
+    }
+    
+    if (readBack.day === d && readBack.month === m && readBack.year === y) {
+      if (attempt > 1) log(`[setDate] ${prefix || 'issue'} date set after ${attempt} attempts`);
+      return true;
+    }
+    
+    if (attempt < retries) {
+      log(`[setDate] ${prefix || 'issue'} date mismatch (expected ${d}/${m}/${y}, got ${readBack.day}/${readBack.month}/${readBack.year}), retrying...`);
+    }
   }
-  await page.keyboard.press('Escape').catch(() => {});
+  
+  // Final check failed
+  throw Object.assign(new Error(
+    `Data ${prefix === 'due' ? 'scadenta' : 'emiterii'} nu se poate seta la ${iso} (${d}/${m}/${y}). ` +
+    `SmartBill o reseteaza automat (posibil la termenul implicit al clientului). ` +
+    `Verifica configurarea clientului CARREFOUR ROMANIA SA (termen implicit de plata).`
+  ), { code: 'NEEDS_HUMAN' });
 }
 async function selectByText(page, sel, re) {
   const val = await page.$eval(sel, (s, src) => { const r = new RegExp(src, 'i'); const o = [...s.options].find(o => r.test(o.text.trim())); return o ? o.value : null; }, re.source);
@@ -947,10 +974,17 @@ async function run(profile, opts = {}) {
   const out = path.join(profile.dirs.out, 'fill', `${order.orderNo}-${Date.now()}`); fs.mkdirSync(out, { recursive: true });
   // rule: the invoice line name is ALWAYS the Carrefour portal description (BT-153), whatever older profiles say
   const cfg = { ...profile.cfg, smartbill: { ...(profile.cfg.smartbill || {}), carrefourLineName: true } }; const cf = JSON.parse(fs.readFileSync(path.join(profile.root, 'data/carrefour.json'), 'utf8'));
+  // v0.2.2: PR7-REVIEW - pass dueDays from profile to order for XML check
+  order.dueDays = cfg.smartbill?.dueDays || 7;
   const disc = path.join(profile.dirs.out, 'discovered-smartbill.json');
   const productMode = cfg.smartbill?.productMode || 'catalog';
   let products = fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).products || [] : [];
   const pinned = Object.fromEntries((cfg.products || []).filter(p => p.smartbillId).map(p => [p.ean, p.smartbillId]));
+  
+  // v0.2.2: productResolver for 'resolve' mode
+  const { normalizeCatalog, matchProduct: matchProductResolver } = productMode === 'resolve' ? require('./productResolver') : {};
+  const catalogNormalized = productMode === 'resolve' ? normalizeCatalog(products, log) : null;
+  
   // already invoiced at Carrefour (portal shows an invoice number): refuse before opening SmartBill
   if (order.invoicedAtCarrefour && String(order.invoicedAtCarrefour).trim())
     throw Object.assign(new Error(`Comanda ${order.orderNo} este deja facturata (factura ${order.invoicedAtCarrefour} inregistrata in portalul Carrefour). Nu o mai completez.`), { code: 'DUPLICATE', kind: 'issued' });
@@ -981,7 +1015,79 @@ async function run(profile, opts = {}) {
       plan.lines.push({ ...l, smartbill: null, freeText: true, _sgrService: isSgrDepositLine(l) });
       continue;
     }
-    // catalog mode: normal product matching
+    
+    // v0.2.2: 'resolve' mode - EAN/code-only matching, auto-create missing
+    if (productMode === 'resolve') {
+      const result = matchProductResolver(l, catalogNormalized, pinned, log);
+      
+      // SGR must resolve to existing services
+      if (isSgrDepositLine(l)) {
+        if (result.match === 'missing' || result.match === 'conflict') {
+          throw Object.assign(new Error(
+            `Linia SGR "${l.name}" (EAN ${l.ean}): trebuie serviciul existent „Garantie SGR Plastic" (cod SGR plastic) sau „Garantie SGR Sticla" (cod SGR sticla). Nu creez produs nou.`
+          ), { code: 'NEEDS_HUMAN' });
+        }
+        const code = String(result.chosen?.codes?.[0]?.raw || '').trim();
+        if (!/^SGR\b/i.test(code)) {
+          throw Object.assign(new Error(
+            `Linia SGR "${l.name}": gasit produs ${result.chosen.id} dar codul "${code}" nu e SGR. Verifica nomenclatorul.`
+          ), { code: 'NEEDS_HUMAN' });
+        }
+      }
+      
+      // Handle missing products
+      if (result.match === 'missing') {
+        // R3.5: auto-create ON by default for generic profiles, OFF for legacy (delios/pure-therapy)
+        // Legacy profiles stay OFF; generic profiles ON unless explicitly false
+        const isLegacy = profile.name && /delios|pure-therapy|puretherapy/i.test(profile.name);
+        const autoCreate = !isLegacy && cfg.smartbill?.nomenclatorAutoCreate !== false;
+        if (!autoCreate) {
+          // R4.7-5: legacy profiles (Delios/Pure Therapy) should NOT set autoCreate=true
+          const suggestion = isLegacy 
+            ? 'Adauga-l manual in Nomenclatoare > Produse (profilul foloseste matching fuzzy, fara auto-creare).'
+            : 'Adauga-l manual in Nomenclatoare > Produse sau seteaza nomenclatorAutoCreate=true.';
+          throw Object.assign(new Error(
+            `Produsul "${l.name}" (EAN ${l.ean}, cod Carrefour ${l.carrefourCode || '-'}) nu exista in SmartBill. ${suggestion}`
+          ), { code: 'NEEDS_HUMAN' });
+        }
+        // Mark for auto-create (will be created before filling)
+        plan.lines.push({ ...l, smartbill: null, needsCreate: true, _sgrService: isSgrDepositLine(l) });
+        continue;
+      }
+      
+      // Handle conflicts
+      if (result.match === 'conflict') {
+        const ids = result.candidates.map(p => `${p.id} ${p.name} (${p.codes.map(c => c.raw).join(', ')})`);
+        throw Object.assign(new Error(
+          `Produsul "${l.name}" (EAN ${l.ean}) se potriveste cu ${result.candidates.length} produse din SmartBill: ${ids.join('; ')}. ` +
+          `Rezolva duplicatele (atribute diferite) sau sterge produsele gresite.`
+        ), { code: 'NEEDS_HUMAN' });
+      }
+      
+      // Success: map normalized product back to old format for compatibility
+      const chosen = result.chosen;
+      const smartbillMatch = {
+        id: chosen.id,
+        name: chosen.name,
+        code: chosen.sku || null, // Use actual SKU from "Cod produs" column, not ID
+        Denumire: chosen.name,
+        Cod: chosen.sku || null, // Use actual SKU from "Cod produs" column, not ID
+        how: result.match,
+      };
+      
+      // Check if product needs fixes (R2.4-b: only when matched by neither EAN nor CF)
+      const { proposeFix } = require('./productResolver');
+      const proposedFixes = proposeFix(chosen, l, result.match, log);
+      
+      if (proposedFixes && proposedFixes.fixes.length > 0) {
+        plan.lines.push({ ...l, smartbill: smartbillMatch, _sgrService: isSgrDepositLine(l), needsFix: true, proposedFixes: proposedFixes.fixes });
+      } else {
+        plan.lines.push({ ...l, smartbill: smartbillMatch, _sgrService: isSgrDepositLine(l) });
+      }
+      continue;
+    }
+    
+    // catalog mode: normal product matching (legacy for delios/pure-therapy)
     let m = matchLine(l, products, pinned);
     // SGR must resolve to existing services SGR plastic / SGR sticla — never invent a new GARANTIE line
     if (isSgrDepositLine(l)) {
@@ -1013,6 +1119,61 @@ async function run(profile, opts = {}) {
     throw Object.assign(new Error(`Comanda ${order.orderNo} are produse care nu sunt in lista SmartBill: ${plan.lines.filter(l => l.freeText).map(l => `"${l.name}" (EAN ${l.ean || '-'})`).join(', ')}. Nu emit factura automat. Adauga produsul in SmartBill (Nomenclatoare > Produse) cu acelasi cod EAN, sau fa o ciorna (optiunea 2) si verific-o.`), { code: 'NEEDS_HUMAN' });
   wf(path.join(out, 'plan.json'), JSON.stringify(plan, null, 2));
   log(`Plan: comanda ${order.orderNo}, magazin ${order.store.name} GLN ${order.store.gln}, ${plan.lines.length} linii, serie ${plan.series}, aviz ${plan.despatchId}`);
+  
+  // R2.4-f: --plan-only must return right after plan.json (never open SmartBill)
+  if (opts.planOnly) {
+    return { planOnly: true, plan, out };
+  }
+  
+  // v0.2.2: Execute nomenclator changes (create/fix) before opening SmartBill invoice form
+  const nomenclatorChanges = { created: [], fixed: [] };
+  if (productMode === 'resolve' && (plan.lines.some(l => l.needsCreate) || plan.lines.some(l => l.needsFix))) {
+    log('Opening SmartBill session for nomenclator changes...');
+    const s = await openSession({ profile, headless: !headed, log });
+    const page = s.page;
+    
+    try {
+      // Create missing products
+      const toCreate = plan.lines.filter(l => l.needsCreate);
+      for (const line of toCreate) {
+        log(`Creating product: ${line.name} (EAN ${line.ean})`);
+        const createPlan = require('./productResolver').planAutoCreate(line, profile, log);
+        await require('./productResolver').createProduct(page, s.guard, createPlan, { log });
+        
+        // Verify exactly one match
+        const verified = await require('./productResolver').verifyProductCreated(page, line, { log });
+        nomenclatorChanges.created.push({ line: line.name, ean: line.ean, productId: verified.id, name: verified.name });
+        
+        // Update plan line with matched product
+        line.smartbill = { id: verified.id, name: verified.name, code: verified.codes[0]?.raw || null, how: 'autoCreated' };
+        line.needsCreate = false;
+        line._pickedExisting = true;
+      }
+      
+      // Fix existing products
+      const toFix = plan.lines.filter(l => l.needsFix);
+      for (const line of toFix) {
+        const fixes = line.proposedFixes;
+        if (fixes && fixes.length > 0) {
+          log(`Fixing product ${line.smartbill.id}: ${fixes.map(f => `${f.field}=${f.to}`).join(', ')}`);
+          // R3.7-2: pass product name for search
+          await require('./productResolver').fixProduct(page, s.guard, line.smartbill.id, fixes, { name: line.smartbill.name, log });
+          
+          // Verify still matches
+          const verified = await require('./productResolver').verifyProductCreated(page, line, { log });
+          nomenclatorChanges.fixed.push({ productId: line.smartbill.id, fixes, verifiedId: verified.id });
+          
+          line.needsFix = false;
+        }
+      }
+      
+      // Update plan.json with nomenclator changes
+      wf(path.join(out, 'plan.json'), JSON.stringify({ ...plan, nomenclatorChanges }, null, 2));
+      
+    } finally {
+      await s.browser.close().catch(() => {});
+    }
+  }
 
   const s = await openSession({ profile, headless: !headed, log });
   const page = s.page; page.__guard = s.guard; const shot = async n => { const f = path.join(out, `${n}.png`); await page.screenshot({ path: f, fullPage: true }); return f; };
@@ -1062,11 +1223,12 @@ async function run(profile, opts = {}) {
         throw new Error(`Clientul selectat nu e Carrefour (CIF asteptat ${cf.client.cif}, gasit cif="${clientCheck.cif}" name="${clientCheck.name}")`);
       }
     }
-    await setDate(page, '', plan.issueDate);
-    // due date typed directly (choosing "7 zile" in the list pops a "default term for this client" notice)
-    await setDate(page, 'due', plan.dueDate);
+    await setDate(page, '', plan.issueDate, { log });
+    // Alexandru §4: due date with read-back (SmartBill may reset to client default "30 de zile")
+    await setDate(page, 'due', plan.dueDate, { log });
     await dismissNotices(page);
 
+    // Alexandru fix: delivery address when client has no addresses (only link visible)
     // delivery address = store, with "Identif. loc livrare" = GLN (BT-71)
     await dismissNotices(page);
     // BT-70 = store name only; the GLN goes ONLY in "Identif. loc livrare" (BT-71), like DocProcess
@@ -1074,25 +1236,72 @@ async function run(profile, opts = {}) {
     const known = await page.evaluate(async ([cid, gln]) => new Promise(res => window.$.ajax({ url: '/nomenclator/delivery-addresses/get-list/', dataType: 'json', type: 'POST', cache: false, data: { clientId: cid } })
       .done(r => res((r.addresses || []).filter(a => a.locationId === gln && !a.isDeleted))).fail(() => res([]))), [cfg.smartbill?.carrefourClientId || Number(((fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).carrefourClients : [])[0] || {}).raw?.col7) || 0, order.store.gln]).catch(() => []);
     result.knownAddresses = known.map(a => ({ id: a.id, description: a.description, locationId: a.locationId }));
-    await page.click('#client_delivery_address_input'); await page.waitForTimeout(1500);
-    if (known[0]) { await page.locator('#client_delivery_address_input').pressSequentially(known[0].description.slice(0, 18), { delay: 50 }); await page.waitForTimeout(2500); }
-    result.addressItems = await page.evaluate(() => [...document.querySelectorAll('ul.ui-autocomplete li')].filter(e => e.offsetParent).map(e => e.innerText.replace(/\s+/g, ' ').trim()).slice(0, 10));
-    const streetRe = new RegExp(String(order.store.street || order.store.gln).slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    let existing = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: order.store.gln });
-    if (!(await existing.count()) && known[0]) existing = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: known[0].description }).filter({ hasText: String(known[0].address || '').slice(0, 10) });
-    if (!(await existing.count())) existing = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: streetRe });
-    if (await existing.count()) { await existing.first().click(); result.deliveryAddress = 'existenta'; }
-    else if (known[0]) {
-      // the address list does not appear in the dropdown: select the known address with SmartBill's own setter (same call it makes after "Adauga")
-      await page.keyboard.press('Escape').catch(() => {});
-      const ok = await page.evaluate(a => { try { window.SmartBill.require('js/src/issuing/delivery-address/utils').setDeliveryAddress(a); return true; } catch (e) { return String(e); } }, known[0]);
-      await page.waitForTimeout(1200);
-      const sel = await page.evaluate(() => { try { return window.SmartBill.require('js/src/issuing/delivery-address/utils').getSelectedDeliveryAddrId(); } catch (e) { return null; } });
-      if (ok !== true || String(sel) !== String(known[0].id)) throw new Error(`Adresa de livrare existenta nu s-a putut selecta (${ok}, selectat=${sel})`);
-      result.deliveryAddress = `existenta (id ${sel}: ${known[0].description})`;
+    
+    // R7: Alexandru §2 fix - if client has no addresses, input is hidden
+    const addressInput = page.locator('#client_delivery_address_input');
+    const inputVisible = await addressInput.isVisible().catch(() => false);
+    
+    // R7: if input hidden but addresses exist, don't click hidden input
+    if (!inputVisible && known.length === 0) {
+      // No addresses exist: click the link to open add-address modal
+      log('[Alexandru] Client has no delivery addresses, clicking add link...');
+      
+      try {
+        // R7: :visible filter, exclude modal title (.modal-title), prefer a/button
+        const addLink = page.locator('a:visible, button:visible').filter({ hasText: /Adauga adresa de livrare/i }).first();
+        
+        if (await addLink.count() === 0) {
+          throw new Error('Link not found');
+        }
+        
+        await addLink.click({ timeout: 10000 });
+        await page.waitForSelector('.modal:visible #mida-name', { state: 'visible', timeout: 5000 });
+      } catch (linkErr) {
+        // R7: Dump HTML on ANY failure (not just missing link)
+        const clientHtml = await page.evaluate(() => {
+          const el = document.querySelector('#client_name');
+          return el?.closest('.row, .form-group, .panel-body')?.outerHTML || document.body.innerHTML.slice(0, 5000);
+        }).catch(() => '<failed to capture>');
+        const dumpPath = path.join(out, '98-adresa-blocat.html');
+        fs.writeFileSync(dumpPath, clientHtml, 'utf8');
+        throw Object.assign(new Error(
+          `Clientul nu are adrese de livrare si nu pot deschide dialogul de adaugare (${linkErr.message}). ` +
+          `Verifica clientul CARREFOUR ROMANIA SA in SmartBill (Nomenclatoare > Clienti) si ` +
+          `adauga manual o adresa de livrare. HTML salvat in ${dumpPath}`
+        ), { code: 'NEEDS_HUMAN' });
+      }
+    } else if (inputVisible) {
+      // R7: Only click if visible (not hidden even when addresses exist)
+      await addressInput.click(); await page.waitForTimeout(1500);
     }
-    else {
-      await page.locator('ul.ui-autocomplete:visible li.client-add-new').first().click(); await page.waitForTimeout(2000);
+    // Alexandru: if modal already opened (no-address case), skip autocomplete search
+    const modalAlreadyOpen = await page.locator('.modal:visible #mida-name').count() > 0;
+    
+    if (!modalAlreadyOpen && known[0]) { await page.locator('#client_delivery_address_input').pressSequentially(known[0].description.slice(0, 18), { delay: 50 }); await page.waitForTimeout(2500); }
+    if (!modalAlreadyOpen) {
+      result.addressItems = await page.evaluate(() => [...document.querySelectorAll('ul.ui-autocomplete li')].filter(e => e.offsetParent).map(e => e.innerText.replace(/\s+/g, ' ').trim()).slice(0, 10));
+      const streetRe = new RegExp(String(order.store.street || order.store.gln).slice(0, 12).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      let existing = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: order.store.gln });
+      if (!(await existing.count()) && known[0]) existing = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: known[0].description }).filter({ hasText: String(known[0].address || '').slice(0, 10) });
+      if (!(await existing.count())) existing = page.locator('ul.ui-autocomplete:visible li.ui-menu-item').filter({ hasText: streetRe });
+      if (await existing.count()) { await existing.first().click(); result.deliveryAddress = 'existenta'; }
+      else if (known[0]) {
+        // the address list does not appear in the dropdown: select the known address with SmartBill's own setter (same call it makes after "Adauga")
+        await page.keyboard.press('Escape').catch(() => {});
+        const ok = await page.evaluate(a => { try { window.SmartBill.require('js/src/issuing/delivery-address/utils').setDeliveryAddress(a); return true; } catch (e) { return String(e); } }, known[0]);
+        await page.waitForTimeout(1200);
+        const sel = await page.evaluate(() => { try { return window.SmartBill.require('js/src/issuing/delivery-address/utils').getSelectedDeliveryAddrId(); } catch (e) { return null; } });
+        if (ok !== true || String(sel) !== String(known[0].id)) throw new Error(`Adresa de livrare existenta nu s-a putut selecta (${ok}, selectat=${sel})`);
+        result.deliveryAddress = `existenta (id ${sel}: ${known[0].description})`;
+      }
+      else {
+        await page.locator('ul.ui-autocomplete:visible li.client-add-new').first().click(); await page.waitForTimeout(2000);
+      }
+    }
+    
+    // Fill modal if it's open (either from no-address link or from add-new button)
+    if (modalAlreadyOpen || await page.locator('.modal:visible #mida-name').count() > 0) {
+      // Fill modal fields
       await page.fill('#mida-name', label);
       await page.fill('#mida-address', order.store.street || order.store.name);
       const rawCity = order.store.city || ''; const sector = (order.store.rawCity || '').match(/Sector\s*\d/i) || (JSON.stringify(order.store).match(/Sector\s*\d/i));
@@ -1110,12 +1319,39 @@ async function run(profile, opts = {}) {
       await shot('10-adresa-livrare');
       if (issue) {
         s.guard.writeRe = /^\/nomenclator\/delivery-addresses\/[a-z_-]+\/?$/i;
-        await page.locator('.modal:visible a.btn-primary', { hasText: 'Adauga' }).first().click(); await page.waitForTimeout(3500);
+        // R9: the real no-address page keeps #client_delivery_address_input hidden (stale "Fara adresa de livrare"); SmartBill holds the selection in its own state.
+        // Verify by SmartBill's selected id (and the add response / server list), never by the hidden input's text.
+        const addRespPromise = page.waitForResponse(r => { try { return /^\/nomenclator\/delivery-addresses\/add\/?$/.test(new URL(r.url()).pathname); } catch { return false; } }, { timeout: 8000 }).catch(() => null);
+        await page.locator('.modal:visible a.btn-primary', { hasText: 'Adauga' }).first().click();
+        const addResp = await addRespPromise;
+        const addBody = addResp ? await addResp.json().catch(() => null) : null;
+        for (let i = 0; i < 16 && await page.locator('.modal:visible #mida-name').count(); i++) await page.waitForTimeout(500);   // modal closes on success
         s.guard.writeRe = null;
-        const cur = await page.inputValue('#client_delivery_address_input').catch(() => '');
-        const streetKey = String(order.store.street || '').slice(0, 12);
-        if (!(cur.includes(order.store.gln) || cur.includes(order.store.name) || (streetKey && cur.toUpperCase().includes(streetKey.toUpperCase())))) throw new Error(`Adresa de livrare nu s-a selectat dupa adaugare (acum: "${cur}")`);
-        result.deliveryAddress = 'adaugata la clientul Carrefour';
+        // proof 1 (works on the page that already has addresses): the VISIBLE input shows the new address
+        const cur = await page.inputValue('#client_delivery_address_input').catch(() => ''); const streetKey = String(order.store.street || '').slice(0, 12);
+        const inputProof = await addressInput.isVisible().catch(() => false) && (cur.includes(order.store.gln) || cur.includes(order.store.name) || (streetKey && cur.toUpperCase().includes(streetKey.toUpperCase())));
+        if (inputProof) result.deliveryAddress = 'adaugata la clientul Carrefour'; else {
+        const U = () => page.evaluate(() => { try { const u = window.SmartBill.require('js/src/issuing/delivery-address/utils'); return { sel: u.getSelectedDeliveryAddrId() }; } catch (e) { return { err: String(e) }; } });
+        const listNow = async () => page.evaluate(async ([cid, gln]) => new Promise(res => window.$.ajax({ url: '/nomenclator/delivery-addresses/get-list/', dataType: 'json', type: 'POST', cache: false, data: { clientId: cid } })
+          .done(r => res((r.addresses || []).filter(a => a.locationId === gln && !a.isDeleted))).fail(() => res([]))), [cfg.smartbill?.carrefourClientId || Number(((fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).carrefourClients : [])[0] || {}).raw?.col7) || 0, order.store.gln]).catch(() => []);
+        const blockAddr = async why => {
+          const modalText = await page.evaluate(() => [...document.querySelectorAll('.modal:visible')].map(m => m.innerText.replace(/\s+/g, ' ').trim().slice(0, 500)).join(' | ')).catch(() => '');
+          const state = await page.evaluate(() => { const i = document.querySelector('#client_delivery_address_input'); return JSON.stringify({ inputVisible: !!(i && i.offsetParent), inputValue: i && i.value, addLinkVisible: [...document.querySelectorAll('a:visible, a')].some(a => a.offsetParent && /Adauga adresa de livrare/i.test(a.textContent)) }); }).catch(() => '{}');
+          const html = await page.evaluate(() => document.querySelector('#client_name')?.closest('.row, .form-group, .panel-body')?.outerHTML || document.body.innerHTML.slice(0, 5000)).catch(() => '<failed to capture>');
+          const dump = path.join(out, '98-adresa-blocat.html'); fs.writeFileSync(dump, `<!-- ${why} | add-response: ${JSON.stringify(addBody)} | state: ${state} | modal: ${modalText} -->\n` + html, 'utf8');
+          throw Object.assign(new Error(`Adresa de livrare nu s-a putut adauga/selecta (${why}). ${modalText ? 'SmartBill spune: ' + modalText + '. ' : ''}Adauga manual o adresa la clientul CARREFOUR ROMANIA SA (Nomenclatoare > Clienti) si ruleaza din nou. Detalii salvate in ${dump}`), { code: 'NEEDS_HUMAN' });
+        };
+        if (addBody && addBody.successfully === false) await blockAddr(`SmartBill a refuzat adresa: ${addBody.errorText || addBody.message || 'fara motiv'}`);
+        if (await page.locator('.modal:visible #mida-name').count()) await blockAddr('fereastra de adaugare a ramas deschisa (adresa nesalvata)');
+        const created = (addBody && addBody.clientDeliveryAddress) || (await listNow())[0];
+        let u = await U(); const want = created && created.id;
+        if (!want) await blockAddr('adresa nu apare nici in raspunsul de salvare, nici in lista clientului');
+        if (String(u.sel) !== String(want)) {   // saved but not selected: use SmartBill's own setter, then re-verify
+          await page.evaluate(a => window.SmartBill.require('js/src/issuing/delivery-address/utils').setDeliveryAddress(a), created).catch(() => {});
+          await page.waitForTimeout(1200); u = await U();
+        }
+        if (String(u.sel) !== String(want)) await blockAddr(`adresa ${want} salvata dar neselectata (selectat=${u.sel}${u.err ? ', ' + u.err : ''})`);
+        result.deliveryAddress = 'adaugata la clientul Carrefour'; }
       } else { await page.locator('.modal:visible a.btn-secondary', { hasText: 'Renunta' }).first().click(); result.deliveryAddress = 'NEADAUGATA (fill-only: ar fi adaugata la emitere)'; }
     }
 
@@ -1142,7 +1378,7 @@ async function run(profile, opts = {}) {
     // order no., store GLN and despatch advice also as visible text (BT-22 note) so they show in the ANAF render
     plan.mentions = `Comanda Carrefour: ${order.orderNo} | GLN livrare: ${order.store.gln} | Aviz: ${plan.despatchId}`;
     { const cur = (await page.inputValue('#mentions').catch(() => '')).trim(); await page.fill('#mentions', cur && !cur.includes(plan.mentions) ? `${plan.mentions}\n${cur}` : plan.mentions); result.mentions = await page.inputValue('#mentions'); }
-    if (order.deliveryDate) { if (!(await page.isChecked('#deliveryDateCB'))) await page.check('#deliveryDateCB'); await setDate(page, 'delivery', order.deliveryDate); }
+    if (order.deliveryDate) { if (!(await page.isChecked('#deliveryDateCB'))) await page.check('#deliveryDateCB'); await setDate(page, 'delivery', order.deliveryDate, { log }); }
 
     // lines
     // Drinks: pick EXISTING Shopify/SmartBill stock by SKU.
@@ -1369,6 +1605,16 @@ async function run(profile, opts = {}) {
       result.descarcaGestiune = await disableStockDischarge(page, log);
     }
 
+    // Alexandru §4: final due date check before save (after all other fields filled)
+    const finalDue = { day: await page.inputValue('#due_day').catch(() => ''), month: await page.inputValue('#due_month').catch(() => ''), year: await page.inputValue('#due_year').catch(() => '') };
+    const { d, m, y } = dmy(plan.dueDate);
+    if (finalDue.day !== d || finalDue.month !== m || finalDue.year !== y) {
+      throw Object.assign(new Error(
+        `Data scadenta finala ${finalDue.day}/${finalDue.month}/${finalDue.year} nu corespunde cu ${d}/${m}/${y}. ` +
+        `SmartBill o reseteaza automat. Verifica termenul implicit al clientului CARREFOUR ROMANIA SA.`
+      ), { code: 'NEEDS_HUMAN' });
+    }
+    
     if (opts.probeSave && !issue) {
       await page.click('#saveInvoiceBtn'); await page.waitForTimeout(4000); result.probeShot = await shot('40-dupa-spre-salvare-BLOCAT');
       result.probe = await page.evaluate(() => [...document.querySelectorAll('button, a.btn, .modal:not([style*="none"]) *')].filter(e => e.offsetParent && /btn/.test(e.className) && e.innerText.trim()).map(e => `${e.tagName}#${e.id} ${e.innerText.trim().slice(0, 60)} .${String(e.className).slice(0, 50)}`).slice(0, 60));
@@ -1393,17 +1639,33 @@ async function run(profile, opts = {}) {
 // draftOnly: "Spre salvare" creates a DRAFT (ciorna, no definitive number, not sent to SPV), its XML is previewed, and we STOP:
 // nothing is finalized; the draft is recorded in drafts.json (separate from the issue ledger). Drafts are never deleted by the kit.
 /** Draft e-Factura XML must carry: order no., delivery GLN, each line Name (BT-153) EXACTLY = Carrefour portal description, unitCode = data/carrefour.json unitCode (XPP).
- *  v0.2.0: mandatory BT-13 (order ref), BT-71 (delivery GLN 0088), BT-157 (EAN 0160 per line), BT-46 (buyer reg J40/7766/2007). */
+ *  v0.2.0: mandatory BT-13 (order ref), BT-71 (delivery GLN 0088), BT-157 (EAN 0160 per line), BT-46 (buyer reg J40/7766/2007).
+ *  v0.2.2: fix XML verification - strip comments/xmlns, use match() instead of RegExp.$1, add more checks. */
 const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function checkDraftXml(x, order, unitCode = 'XPP') {
-  const items = [...x.matchAll(/<cac:InvoiceLine\b[^>]*>([\s\S]*?)<\/cac:InvoiceLine>/g)].map(m => m[1]);
-  const names = items.map(b => ((b.match(/<cac:Item>[\s\S]*?<cbc:Name>([^<]*)<\/cbc:Name>/) || [])[1] || '').trim());
-  const units = items.map(b => (b.match(/<cbc:InvoicedQuantity[^>]*unitCode="([^"]+)"/) || [])[1] || null);
-  const qtys = items.map(b => parseFloat(((b.match(/<cbc:InvoicedQuantity[^>]*>([^<]*)<\/cbc:InvoicedQuantity>/) || [])[1] || '').replace(',', '.')));
+function checkDraftXml(x, order, unitCode = 'XPP', series = null) {
+  // Strip XML comments and empty xmlns attributes
+  const xml = x.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+xmlns=""/g, '');
+  
+  const items = [...xml.matchAll(/<cac:InvoiceLine\b[^>]*>([\s\S]*?)<\/cac:InvoiceLine>/g)].map(m => m[1]);
+  const names = items.map(b => {
+    const m = b.match(/<cac:Item>[\s\S]*?<cbc:Name>([^<]*)<\/cbc:Name>/);
+    return m ? m[1].trim() : '';
+  });
+  const units = items.map(b => {
+    const m = b.match(/<cbc:InvoicedQuantity[^>]*unitCode="([^"]+)"/);
+    return m ? m[1] : null;
+  });
+  const qtys = items.map(b => {
+    const m = b.match(/<cbc:InvoicedQuantity[^>]*>([^<]*)<\/cbc:InvoicedQuantity>/);
+    return m ? parseFloat(m[1].replace(',', '.')) : NaN;
+  });
   const prices = items.map(b => {
-    const net = (b.match(/<cbc:PriceAmount[^>]*>([^<]*)<\/cbc:PriceAmount>/) || [])[1];
-    const line = (b.match(/<cbc:LineExtensionAmount[^>]*>([^<]*)<\/cbc:LineExtensionAmount>/) || [])[1];
-    return { net: parseFloat(String(net || '').replace(',', '.')), line: parseFloat(String(line || '').replace(',', '.')) };
+    const netM = b.match(/<cbc:PriceAmount[^>]*>([^<]*)<\/cbc:PriceAmount>/);
+    const lineM = b.match(/<cbc:LineExtensionAmount[^>]*>([^<]*)<\/cbc:LineExtensionAmount>/);
+    return {
+      net: netM ? parseFloat(netM[1].replace(',', '.')) : NaN,
+      line: lineM ? parseFloat(lineM[1].replace(',', '.')) : NaN,
+    };
   });
   const want = order.lines.map(l => xmlEsc(String(l.name).trim()));
   const linesWithQty = order.lines.filter(l => l.qty != null && Number(l.qty) > 0);
@@ -1417,37 +1679,90 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
     if (l.price == null) return true;
     const p = prices[i];
     if (!p || !Number.isFinite(p.net)) return false;
-    // PriceAmount is unit net; allow tiny float noise
+    // v0.2.2 PR7-REVIEW: PriceAmount-only mutation must FAIL (SmartBill stores price in gestiune,
+    // never editable after save, so invoice with mutated price cannot be completed).
+    // Require exact PriceAmount match (allow tiny float noise only)
     if (Math.abs(p.net - Number(l.price)) < 0.02) return true;
-    // Some exporters put VAT-inclusive; accept line extension ≈ qty*price
-    if (l.qty != null && Number.isFinite(p.line) && Math.abs(p.line - Number(l.qty) * Number(l.price)) < 0.05) return true;
+    // No fallback to line extension for price mismatch: reject any PriceAmount mutation
     return false;
   });
   
   // v0.2.0: mandatory e-Factura fields for Carrefour
-  const bt13OrderRef = /<cac:OrderReference>\s*<cbc:ID>([^<]*)<\/cbc:ID>/.test(x) && RegExp.$1.trim();
-  const bt71DeliveryId = /<cac:Delivery>[\s\S]*?<cac:DeliveryLocation>[\s\S]*?<cac:PartyIdentification>\s*<cbc:ID\s+schemeID="0088">([^<]*)<\/cbc:ID>/.test(x) && RegExp.$1.trim();
-  const bt46BuyerReg = /<cac:AccountingCustomerParty>[\s\S]*?<cbc:CompanyID>([^<]*)<\/cbc:CompanyID>/.test(x) && RegExp.$1.includes('J40');
+  // v0.2.2: fix BT-13 to match OrderReference with optional xmlns, BT-71 direct DeliveryLocation/ID
+  const bt13Match = xml.match(/<cac:OrderReference(?:\s[^>]*)?>[\s\S]*?<cbc:ID>([^<]*)<\/cbc:ID>/);
+  const bt13OrderRef = bt13Match ? bt13Match[1].trim() : null;
+  
+  // BT-71: DeliveryLocation > <cbc:ID schemeID="0088">GLN</cbc:ID> directly (no PartyIdentification wrapper)
+  const bt71Match = xml.match(/<cac:DeliveryLocation>[\s\S]*?<cbc:ID\s+schemeID="0088">([^<]*)<\/cbc:ID>/);
+  const bt71DeliveryId = bt71Match ? bt71Match[1].trim() : null;
+  
+  // BT-46: buyer PartyIdentification ID J40/... (separate from CompanyID RO...)
+  const bt46Match = xml.match(/<cac:AccountingCustomerParty>[\s\S]*?<cac:PartyIdentification>[\s\S]*?<cbc:ID>([^<]*J40[^<]*)<\/cbc:ID>/);
+  const bt46BuyerReg = bt46Match ? bt46Match[1] : null;
   const bt157Eans = items.map(b => {
-    const match = b.match(/<cac:Item>[\s\S]*?<cac:StandardItemIdentification>\s*<cbc:ID\s+schemeID="0160">([^<]*)<\/cbc:ID>/);
-    return match ? match[1].trim() : null;
+    const m = b.match(/<cac:Item>[\s\S]*?<cac:StandardItemIdentification>[\s\S]*?<cbc:ID\s+schemeID="0160">([^<]*)<\/cbc:ID>/);
+    return m ? m[1].trim() : null;
   });
-  const eansMissing = order.lines.filter((l, i) => l.ean && !bt157Eans[i]).map((l, i) => `linia ${i + 1} ${l.name} (EAN ${l.ean})`);
+  // v0.2.2 PR7-REVIEW: fix line number bug - track original index, not filter index
+  const eansMissing = [];
+  for (let i = 0; i < order.lines.length; i++) {
+    const l = order.lines[i];
+    if (l.ean && !bt157Eans[i]) {
+      eansMissing.push(`linia ${i + 1} ${l.name} (EAN ${l.ean})`);
+    }
+  }
+  
+  // v0.2.2: Additional checks - BT-156 (buyer item id = Carrefour code), due date, series/number, totals
+  const bt156ItemIds = items.map(b => {
+    const m = b.match(/<cac:BuyersItemIdentification>[\s\S]*?<cbc:ID>([^<]*)<\/cbc:ID>/);
+    return m ? m[1].trim() : null;
+  });
+  const bt156Missing = order.lines.filter((l, i) => l.carrefourCode && bt156ItemIds[i] !== String(l.carrefourCode)).map((l, i) => `linia ${i + 1} ${l.name} (CF ${l.carrefourCode})`);
+  
+  // Check series and number present and matches profile series prefix (v0.2.2 PR7-REVIEW)
+  const seriesMatch = xml.match(/<cbc:ID>([^<]+)<\/cbc:ID>/);
+  const seriesNumber = seriesMatch ? seriesMatch[1] : null;
+  const seriesOk = !!seriesNumber && (!series || seriesNumber.startsWith(series));
+  
+  // Check due date = issue date + dueDays (default 7)
+  const issueDateMatch = xml.match(/<cbc:IssueDate>(\d{4}-\d{2}-\d{2})<\/cbc:IssueDate>/);
+  const dueDateMatch = xml.match(/<cbc:DueDate>(\d{4}-\d{2}-\d{2})<\/cbc:DueDate>/);
+  const dueDays = order.dueDays || 7;
+  let dueDateOk = false;
+  if (issueDateMatch && dueDateMatch) {
+    const issueDate = new Date(issueDateMatch[1]);
+    const dueDate = new Date(dueDateMatch[1]);
+    const diff = Math.round((dueDate - issueDate) / (1000 * 60 * 60 * 24));
+    dueDateOk = diff === dueDays;
+  }
 
-  const out = { [String(order.orderNo).replace(/^0+/, '')]: x.includes(String(order.orderNo).replace(/^0+/, '')), [order.store.gln]: x.includes(String(order.store.gln)),
-    [`linii=${want.length}`]: items.length === want.length, 'nume linie = descriere Carrefour (BT-153)': want.length > 0 && want.every(w => names.includes(w)),
+  const out = { 
+    [String(order.orderNo).replace(/^0+/, '')]: xml.includes(String(order.orderNo).replace(/^0+/, '')), 
+    [order.store.gln]: xml.includes(String(order.store.gln)),
+    [`linii=${want.length}`]: items.length === want.length, 
+    'nume linie = descriere Carrefour (BT-153)': want.length > 0 && want.every(w => names.includes(w)),
     [`U.M. ${unitCode}`]: units.length > 0 && units.every(u => u === unitCode),
-    'BT-13 (order ref)': !!bt13OrderRef, 'BT-71 (delivery GLN 0088)': !!bt71DeliveryId,
-    'BT-46 (buyer J40)': !!bt46BuyerReg, 'BT-157 (EAN 0160 toate liniile)': eansMissing.length === 0 };
+    'BT-13 (order ref)': !!bt13OrderRef && bt13OrderRef === String(order.orderNo).replace(/^0+/, ''),
+    'BT-71 (delivery GLN 0088)': !!bt71DeliveryId && bt71DeliveryId === String(order.store.gln),
+    'BT-46 (buyer J40)': !!bt46BuyerReg,
+    'BT-156 (buyer item id)': bt156Missing.length === 0,
+    'BT-157 (EAN 0160 toate liniile)': eansMissing.length === 0,
+    'series/number': seriesOk,
+    'due date': dueDateOk,
+  };
   if (linesWithQty.length) out['cantitati = comanda'] = qtyOk;
   if (linesWithPrice.length) out['preturi = comanda'] = priceOk;
   
   // v0.2.0: fail fast if mandatory Carrefour fields are missing
   const errors = [];
   if (!bt13OrderRef) errors.push('BT-13 (OrderReference/ID) lipseste - Carrefour cere numarul comenzii');
+  else if (bt13OrderRef !== String(order.orderNo).replace(/^0+/, '')) errors.push(`BT-13 (OrderReference/ID) gresit: asteptat ${order.orderNo}, gasit ${bt13OrderRef}`);
   if (!bt71DeliveryId) errors.push('BT-71 (Delivery GLN schemeID=0088) lipseste - Carrefour cere GLN-ul magazinului');
-  if (!bt46BuyerReg) errors.push('BT-46 (CompanyID J40) lipseste - Carrefour cere J40/7766/2007');
+  else if (bt71DeliveryId !== String(order.store.gln)) errors.push(`BT-71 (DeliveryLocation GLN) gresit: asteptat ${order.store.gln}, gasit ${bt71DeliveryId}`);
+  if (!bt46BuyerReg) errors.push('BT-46 (PartyIdentification ID J40) lipseste - Carrefour cere J40/7766/2007');
   if (eansMissing.length) errors.push(`BT-157 (EAN schemeID=0160) lipseste pe ${eansMissing.length} linii: ${eansMissing.slice(0, 3).join(', ')}${eansMissing.length > 3 ? ` +${eansMissing.length - 3}` : ''}`);
+  if (!seriesNumber) errors.push('Serie/numar factura lipseste');
+  if (!dueDateOk) errors.push(`Data scadenta gresita: asteptata ${dueDays} zile de la emitere`);
   if (errors.length) throw Object.assign(new Error(`XML e-Factura incomplet, Carrefour va respinge factura: ${errors.join('; ')}. Verifica configurarea campurilor e-Factura in SmartBill.`), { code: 'NEEDS_HUMAN', xmlErrors: errors });
   
   return out;
@@ -1508,7 +1823,7 @@ async function issueNow(page, s, profile, order, shot, log, { draftOnly = false,
     let pv = null; try { pv = await D.downloadXml(page, rec.invoiceId, path.dirname(rec.shot)); } catch (e) { pv = { xmlError: e.message.split('\n')[0] }; }
     rec.draftXml = pv.xml || pv.xmlError || null;
     if (pv.xml) { const x = fs.readFileSync(pv.xml, 'utf8'); const cfj = JSON.parse(fs.readFileSync(path.join(profile.root, 'data', 'carrefour.json'), 'utf8'));
-      rec.draftXmlCheck = checkDraftXml(x, order, cfj.unitCode || 'XPP');
+      rec.draftXmlCheck = checkDraftXml(x, order, cfj.unitCode || 'XPP', cfg?.smartbill?.series || null);
       if (Object.values(rec.draftXmlCheck).some(v => !v)) { rec.status = draftOnly ? 'draft-only' : 'draft-stopped'; L[order.orderNo] = rec; save(); throw kerr('NEEDS_HUMAN', 'STOP: XML-ul ciornei nu contine ' + JSON.stringify(rec.draftXmlCheck) + ' (ciorna ramane nefinalizata)'); } }
     if (draftOnly) { rec.status = 'draft-only'; L[order.orderNo] = rec; save(); log(`CIORNA (nefinalizata): id ${rec.invoiceId}; XML: ${rec.draftXml}`); return rec; }
     // automat: no XML, or SmartBill reports e-Factura validation errors -> do not finalize (a final invoice cannot be edited)

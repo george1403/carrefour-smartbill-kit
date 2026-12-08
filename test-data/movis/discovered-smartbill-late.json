@@ -1,0 +1,92 @@
+[
+  {
+    "ID produs": "29317678",
+    "Denumire": "SARATELE CHIMEN 400G",
+    "Cod produs": "",
+    "Descriere": "14534188",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317629",
+    "Denumire": "SARATELE CHIMEN 150G",
+    "Cod produs": "",
+    "Descriere": "14534187",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317654",
+    "Denumire": "SARATELE FETA MASLINE 150G",
+    "Cod produs": "",
+    "Descriere": "14534185",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317694",
+    "Denumire": "SARATELE FETA MASLINE 400G",
+    "Cod produs": "",
+    "Descriere": "14534186",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317671",
+    "Denumire": "SARATELE CHIMEN BOIA IUTE 150G",
+    "Cod produs": "",
+    "Descriere": "14534191",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317710",
+    "Denumire": "SARATELE CHIMEN BOIA IUTE 400G",
+    "Cod produs": "",
+    "Descriere": "14534192",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317690",
+    "Denumire": "SARATELE FENICUL CARBUNE 150G",
+    "Cod produs": "",
+    "Descriere": "14534189",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "29317700",
+    "Denumire": "SARATELE FENICUL CARBUNE 400G",
+    "Cod produs": "",
+    "Descriere": "14534190",
+    "U.M.": "PCE",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17076893",
+    "Denumire": "BOIA IUTE",
+    "Cod produs": "",
+    "Descriere": "",
+    "U.M.": "KG",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  }
+]

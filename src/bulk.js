@@ -46,6 +46,7 @@ function previewText(p) {
   return { text: L.join('\n'), todo, sum };
 }
 
+// Alexandru §3: handle EOF (menu.js with stdin=ignore) and timeout (never hang forever)
 async function askYes(q) {
   if (require('./testenv').hook('KIT_BULK_CONFIRM')) return require('./testenv').hook('KIT_BULK_CONFIRM');
   
@@ -57,7 +58,34 @@ async function askYes(q) {
   });
   
   return new Promise((resolve) => {
+    let resolved = false;
+    
+    // Alexandru §3: timeout (120s) so it never hangs forever
+    const timer = setTimeout(() => {
+      if (resolved) return;
+      resolved = true;
+      rl.close();
+      process.stdin.pause();
+      if (process.stdin.unref) process.stdin.unref();
+      console.log('\n[timeout: nu am primit raspuns]');
+      resolve('');
+    }, 120000);
+    
+    // Alexandru §3: handle EOF (stdin closed, e.g. menu.js with stdin:ignore)
+    rl.on('close', () => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      process.stdin.pause();
+      if (process.stdin.unref) process.stdin.unref();
+      console.log('[stdin inchis: nu am primit raspuns]');
+      resolve('');
+    });
+    
     rl.question(q, (answer) => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
       rl.close();
       // Clean up stdin properly
       process.stdin.pause();

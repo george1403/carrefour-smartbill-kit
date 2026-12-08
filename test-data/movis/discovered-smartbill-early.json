@@ -1,0 +1,92 @@
+[
+  {
+    "ID produs": "17146110",
+    "Denumire": "Movi's Saratele cu chimen 400g",
+    "Cod produs": "",
+    "Descriere": "0739113583031",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17706809",
+    "Denumire": "Movi's Saratele cu chimen 150g",
+    "Cod produs": "",
+    "Descriere": "0739113583079",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17706842",
+    "Denumire": "Movi's Saratele feta masline 150g",
+    "Cod produs": "",
+    "Descriere": "0739113583048",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17383060",
+    "Denumire": "Movi's Saratele feta masline 400g",
+    "Cod produs": "",
+    "Descriere": "0739113583024",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17706835",
+    "Denumire": "Movi's Saratele chimen boia iute 150g",
+    "Cod produs": "",
+    "Descriere": "0739113583086",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17706568",
+    "Denumire": "Movi's Saratele chimen boia iute 400g",
+    "Cod produs": "",
+    "Descriere": "0739113583055",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17706854",
+    "Denumire": "Movi's Saratele fenicul carbune 150g",
+    "Cod produs": "",
+    "Descriere": "0739113583093",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17706381",
+    "Denumire": "Movi's Saratele fenicul carbune 400g",
+    "Cod produs": "",
+    "Descriere": "0739113583062",
+    "U.M.": "BUC",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  },
+  {
+    "ID produs": "17076893",
+    "Denumire": "BOIA IUTE",
+    "Cod produs": "",
+    "Descriere": "",
+    "U.M.": "KG",
+    "Moneda": "RON",
+    "Cota TVA": "11%",
+    "Tip": "Produs"
+  }
+]

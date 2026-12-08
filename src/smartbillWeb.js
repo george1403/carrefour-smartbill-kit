@@ -73,7 +73,11 @@ class Guard {
         this.log(`[guard] BLOCAT (interzis mereu) ${m} ${u}`); return route.abort('blockedbyclient');
       }
       // scoped write unlock (issue mode): only the exact endpoints named by the caller
-      if (this.writeRe && this.writeRe.test(pth)) { this.allowed.push(`${m} ${u}`); this.writes.push({ method: m, url: u, at: new Date().toISOString(), post: (req.postData() || '').slice(0, 20000) }); return route.continue(); }
+      // writeRe can be a RegExp (legacy) or a function(req) => boolean (for body checks)
+      if (this.writeRe) {
+        const allowed = typeof this.writeRe === 'function' ? this.writeRe(req) : this.writeRe.test(pth);
+        if (allowed) { this.allowed.push(`${m} ${u}`); this.writes.push({ method: m, url: u, at: new Date().toISOString(), post: (req.postData() || '').slice(0, 20000) }); return route.continue(); }
+      }
       if (this.writesAllowed) { this.allowed.push(`${m} ${u}`); return route.continue(); }
       // SmartBill does many READS as POST (Django CSRF XHR). Deny-list wins over allow-list.
       const p = new URL(u).pathname;

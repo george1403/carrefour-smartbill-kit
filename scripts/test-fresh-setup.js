@@ -17,8 +17,9 @@ function run() {
   fs.symlinkSync(path.join(SRC, 'node_modules'), path.join(kit, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   fs.mkdirSync(home);
   const mock = path.join(tmp, 'mock.json');
+  // R5.6-2: mock must have carrefourClients (setup.js validates "Clientul Carrefour lipseste")
   fs.writeFileSync(mock, JSON.stringify({
-    smartbill: { company: { name: 'Firma Test Kit SRL', cif: '1234567', iban: null }, products: [], series: [{ name: 'TSTA', next: 1 }, { name: 'TSTB', next: 5, selected: true }], carrefourClients: [], bankAccounts: [] },
+    smartbill: { company: { name: 'Firma Test Kit SRL', cif: '1234567', iban: null }, products: [], series: [{ name: 'TSTA', next: 1 }, { name: 'TSTB', next: 5, selected: true }], carrefourClients: [{ name: 'CARREFOUR ROMANIA SA', raw: { col7: '24772509' } }], bankAccounts: [] },
     carrefour: { stores: [], products: [], orders: [], supplierCodes: ['999'], at: new Date().toISOString() },
     ensure: { unit: 'PCE', warnings: ['test: avertisment e-Factura'], efactura: { connected: true, autoSend: false, expires: null } } }));
   const env = { ...process.env, HOME: home, USERPROFILE: home, KIT_SETUP_MOCK: mock, KIT_NO_PAUSE: '1', KIT_PROFILE: '' };
