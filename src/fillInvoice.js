@@ -1015,9 +1015,12 @@ async function run(profile, opts = {}) {
         const isLegacy = profile.name && /delios|pure-therapy|puretherapy/i.test(profile.name);
         const autoCreate = !isLegacy && cfg.smartbill?.nomenclatorAutoCreate !== false;
         if (!autoCreate) {
+          // R4.7-5: legacy profiles (Delios/Pure Therapy) should NOT set autoCreate=true
+          const suggestion = isLegacy 
+            ? 'Adauga-l manual in Nomenclatoare > Produse (profilul foloseste matching fuzzy, fara auto-creare).'
+            : 'Adauga-l manual in Nomenclatoare > Produse sau seteaza nomenclatorAutoCreate=true.';
           throw Object.assign(new Error(
-            `Produsul "${l.name}" (EAN ${l.ean}, cod Carrefour ${l.carrefourCode || '-'}) nu exista in SmartBill. ` +
-            `Adauga-l manual in Nomenclatoare > Produse sau seteaza nomenclatorAutoCreate=true.`
+            `Produsul "${l.name}" (EAN ${l.ean}, cod Carrefour ${l.carrefourCode || '-'}) nu exista in SmartBill. ${suggestion}`
           ), { code: 'NEEDS_HUMAN' });
         }
         // Mark for auto-create (will be created before filling)

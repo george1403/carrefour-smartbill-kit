@@ -564,22 +564,36 @@ async function fixProduct(page, guard, productId, fixes, { name = null, log = ()
   await page.waitForTimeout(3000);
   await dismissCookies();
   
-  // R3.7-2: Search by product name or code (what real SmartBill search matches), NOT internal id
-  const productName = name;
+  // R4.7-3: HTML-decode name (snapshot may have &#x27; entities) and fallback by code token
+  const he = require('he');
+  const decodedName = name ? he.decode(name) : null;
   const searchField = page.locator('#search_field');
   
-  if (productName && await searchField.isVisible().catch(() => false)) {
-    // Search by name (best match for SmartBill's quick search)
-    await searchField.fill(productName);
+  if (decodedName && await searchField.isVisible().catch(() => false)) {
+    // Search by name first (SmartBill's quick search filters Denumire/Descriere/Cod)
+    await searchField.fill(decodedName);
     // Wait for list reload (DataTables POST to /nomenclator/produse/ajax/)
     await page.waitForResponse(r => r.url().includes('/nomenclator/produse/ajax/') && r.request().method() === 'POST', { timeout: 5000 }).catch(() => {});
     await page.waitForTimeout(1000);
   }
   
   // Click edit link a.nom_edit[value=productId]
-  const editLink = page.locator(`a.nom_edit[value="${productId}"]`);
+  let editLink = page.locator(`a.nom_edit[value="${productId}"]`);
+  
+  // R4.7-3: If not found by name, retry by code token (fallback)
+  if (await editLink.count() === 0 && fixes.length > 0) {
+    const codeToken = fixes.find(f => f.to && f.to.length >= 6)?.to;
+    if (codeToken && await searchField.isVisible()) {
+      log(`[fixProduct] Not found by name "${decodedName}", retrying by code ${codeToken}`);
+      await searchField.fill(codeToken);
+      await page.waitForResponse(r => r.url().includes('/nomenclator/produse/ajax/') && r.request().method() === 'POST', { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(1000);
+      editLink = page.locator(`a.nom_edit[value="${productId}"]`);
+    }
+  }
+  
   if (await editLink.count() === 0) {
-    throw new Error(`[fixProduct] Product ${productId} "${productName || '?'}" not found in list (after search by name)`);
+    throw new Error(`[fixProduct] Product ${productId} "${decodedName || '?'}" not found in list (after search)`);
   }
   await editLink.click({ timeout: 10000 });
   await page.waitForTimeout(1500);

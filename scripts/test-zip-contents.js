@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Test that verifies the Windows and Mac ZIPs contain all required install files
-// Usage: node scripts/test-zip-contents.js
+// Usage: node scripts/test-zip-contents.js [artifacts-dir]
+// Env: ZIP_DIR=/path/to/artifacts node scripts/test-zip-contents.js
 const { execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
 const VERSION = '0.2.2'; // R3 §c
-const ARTIFACTS = '/opt/cursor/artifacts';
+// R4.7-6: take ZIP dir from env/arg (default /opt/cursor/artifacts)
+const ARTIFACTS = process.env.ZIP_DIR || process.argv[2] || '/opt/cursor/artifacts';
 const WIN_ZIP = path.join(ARTIFACTS, `carrefour-smartbill-kit-GENERIC-v${VERSION}-windows.zip`);
 const MAC_ZIP = path.join(ARTIFACTS, `carrefour-smartbill-kit-GENERIC-v${VERSION}-mac.zip`);
 
