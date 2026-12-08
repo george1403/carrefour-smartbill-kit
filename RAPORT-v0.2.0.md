@@ -129,7 +129,7 @@ npm run build:mac
 2. **Cont Portal Furnizori Carrefour** (utilizator + parolă)
 3. **Clientul Carrefour** adăugat în nomenclator SmartBill:
    - Nume: `CARREFOUR ROMANIA SA`
-   - CIF: `RO17160114`
+   - CIF: `RO7766007` (CIF-ul oficial al Carrefour din SPV, public)
    - Adresă: `Str. Gara Herastrau nr. 2, et. 3, sector 2, Bucuresti`
 
 ### Pași de Instalare (5-8 pași)
@@ -172,8 +172,8 @@ npm run build:mac
 
 ```
 Contul SmartBill are mai multe firme:
-  1) RO12345678
-  2) RO87654321
+  1) RO99999901
+  2) RO99999902
 Pe care firma facturezi Carrefour? [1]
 ```
 
@@ -187,7 +187,7 @@ ATENTIE: Clientul CARREFOUR ROMANIA SA (CIF 17160114) nu exista.
 **Deschide SmartBill** și adaugă clientul:
 - SmartBill > Nomenclatoare > Clienti > Adauga client
 - Nume: `CARREFOUR ROMANIA SA`
-- CIF: `RO17160114`  
+- CIF: `RO7766007` (CIF-ul oficial al Carrefour din SPV, public)
 - Adresă: `Str. Gara Herastrau nr. 2, et. 3, sector 2, Bucuresti`
 
 Apoi reia Configurarea (optiunea 6).

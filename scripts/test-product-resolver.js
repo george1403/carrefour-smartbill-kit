@@ -286,7 +286,9 @@ T('R10', 'No code match, similar names -> missing -> create plan', () => {
   const plan = planAutoCreate(line, {}, log);
   assert(plan.Denumire === line.name, 'name in plan');
   assert(plan.Cod === line.ean, 'EAN as Cod');
-  assert(plan.Descriere === line.carrefourCode, 'CF code as Descriere');
+  // v0.2.2 PR7-REVIEW: Descriere includes BOTH EAN and CF code
+  assert(plan.Descriere.includes(line.ean), 'EAN in Descriere');
+  assert(plan.Descriere.includes(line.carrefourCode), 'CF code in Descriere');
   
   return `missing, create plan: ${plan.Denumire}`;
 });
