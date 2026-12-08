@@ -1699,7 +1699,7 @@ async function issueNow(page, s, profile, order, shot, log, { draftOnly = false,
     let pv = null; try { pv = await D.downloadXml(page, rec.invoiceId, path.dirname(rec.shot)); } catch (e) { pv = { xmlError: e.message.split('\n')[0] }; }
     rec.draftXml = pv.xml || pv.xmlError || null;
     if (pv.xml) { const x = fs.readFileSync(pv.xml, 'utf8'); const cfj = JSON.parse(fs.readFileSync(path.join(profile.root, 'data', 'carrefour.json'), 'utf8'));
-      rec.draftXmlCheck = checkDraftXml(x, order, cfj.unitCode || 'XPP', cfg.smartbill?.series || null);
+      rec.draftXmlCheck = checkDraftXml(x, order, cfj.unitCode || 'XPP', cfg?.smartbill?.series || null);
       if (Object.values(rec.draftXmlCheck).some(v => !v)) { rec.status = draftOnly ? 'draft-only' : 'draft-stopped'; L[order.orderNo] = rec; save(); throw kerr('NEEDS_HUMAN', 'STOP: XML-ul ciornei nu contine ' + JSON.stringify(rec.draftXmlCheck) + ' (ciorna ramane nefinalizata)'); } }
     if (draftOnly) { rec.status = 'draft-only'; L[order.orderNo] = rec; save(); log(`CIORNA (nefinalizata): id ${rec.invoiceId}; XML: ${rec.draftXml}`); return rec; }
     // automat: no XML, or SmartBill reports e-Factura validation errors -> do not finalize (a final invoice cannot be edited)

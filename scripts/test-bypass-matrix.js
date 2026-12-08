@@ -308,25 +308,19 @@ T('U01', 'sameCarrefourUnit: PCE≡XPP≡A≡BUC', () => {
   return 'UM OK';
 });
 
-T('U02', 'checkDraftXml: &amp; in nume Mentolime + XPP', () => {
-  const o = { orderNo: '922903', store: { gln: '5940477602572' }, lines: [{ name: 'KOMBUCHA MENTOLIME 500ML' }] };
-  const x = `<Invoice><cbc:ID>1</cbc:ID><cac:Delivery><cac:DeliveryLocation><cbc:ID>5940477602572</cbc:ID></cac:DeliveryLocation></cac:Delivery>
-    <cac:OrderReference><cbc:ID>922903</cbc:ID></cac:OrderReference>
-    <cac:InvoiceLine><cbc:InvoicedQuantity unitCode="XPP">1</cbc:InvoicedQuantity>
-    <cac:Item><cbc:Name>KOMBUCHA MENTOLIME 500ML</cbc:Name></cac:Item></cac:InvoiceLine></Invoice>`;
-  const ok = checkDraftXml(x, o);
+T('U02', 'checkDraftXml: &amp; in nume Mentolime + XPP (R2: full valid Carrefour XML)', () => {
+  const o = { orderNo: '922903', store: { gln: '5940477602572' }, lines: [{ name: 'KOMBUCHA MENTOLIME 500ML', ean: '123456789012', carrefourCode: '87654321', qty: 1, price: 15.0 }], dueDays: 7 };
+  const x = `<?xml version="1.0"?><Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"><cbc:ID>TST0001</cbc:ID><cbc:IssueDate>2026-10-19</cbc:IssueDate><cbc:DueDate>2026-10-26</cbc:DueDate><cac:OrderReference><cbc:ID>922903</cbc:ID></cac:OrderReference><cac:AccountingCustomerParty><cac:Party><cac:PartyIdentification><cbc:ID>J40/7766/2007</cbc:ID></cac:PartyIdentification></cac:Party></cac:AccountingCustomerParty><cac:Delivery><cac:DeliveryLocation><cbc:ID schemeID="0088">5940477602572</cbc:ID></cac:DeliveryLocation></cac:Delivery><cac:InvoiceLine><cbc:InvoicedQuantity unitCode="XPP">1</cbc:InvoicedQuantity><cbc:LineExtensionAmount>15.00</cbc:LineExtensionAmount><cbc:PriceAmount>15.00</cbc:PriceAmount><cac:Item><cbc:Name>KOMBUCHA MENTOLIME 500ML</cbc:Name><cac:StandardItemIdentification><cbc:ID schemeID="0160">123456789012</cbc:ID></cac:StandardItemIdentification><cac:BuyersItemIdentification><cbc:ID>87654321</cbc:ID></cac:BuyersItemIdentification></cac:Item></cac:InvoiceLine></Invoice>`;
+  const ok = checkDraftXml(x, o, 'XPP', 'TST');
   assert(Object.values(ok).every(Boolean), JSON.stringify(ok));
   return 'XML Mentolime OK';
 });
 
-T('U03', 'checkDraftXml: qty/price mismatch → FAIL; corect → OK', () => {
-  const o = { orderNo: '1', store: { gln: '594' }, lines: [{ name: 'A', qty: 6, price: 12.5 }] };
-  const good = `<i>1 594<cac:InvoiceLine><cbc:InvoicedQuantity unitCode="XPP">6</cbc:InvoicedQuantity>
-    <cac:Price><cbc:PriceAmount>12.5</cbc:PriceAmount></cac:Price>
-    <cbc:LineExtensionAmount>75</cbc:LineExtensionAmount>
-    <cac:Item><cbc:Name>A</cbc:Name></cac:Item></cac:InvoiceLine></i>`;
+T('U03', 'checkDraftXml: qty/price mismatch → FAIL; corect → OK (R2: full valid XML)', () => {
+  const o = { orderNo: '1', store: { gln: '594' }, lines: [{ name: 'A', ean: '999999999999', carrefourCode: '11111111', qty: 6, price: 12.5 }], dueDays: 7 };
+  const good = `<?xml version="1.0"?><Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"><cbc:ID>TST0001</cbc:ID><cbc:IssueDate>2026-10-19</cbc:IssueDate><cbc:DueDate>2026-10-26</cbc:DueDate><cac:OrderReference><cbc:ID>1</cbc:ID></cac:OrderReference><cac:AccountingCustomerParty><cac:Party><cac:PartyIdentification><cbc:ID>J40/7766/2007</cbc:ID></cac:PartyIdentification></cac:Party></cac:AccountingCustomerParty><cac:Delivery><cac:DeliveryLocation><cbc:ID schemeID="0088">594</cbc:ID></cac:DeliveryLocation></cac:Delivery><cac:InvoiceLine><cbc:InvoicedQuantity unitCode="XPP">6</cbc:InvoicedQuantity><cbc:LineExtensionAmount>75.00</cbc:LineExtensionAmount><cbc:PriceAmount>12.5</cbc:PriceAmount><cac:Item><cbc:Name>A</cbc:Name><cac:StandardItemIdentification><cbc:ID schemeID="0160">999999999999</cbc:ID></cac:StandardItemIdentification><cac:BuyersItemIdentification><cbc:ID>11111111</cbc:ID></cac:BuyersItemIdentification></cac:Item></cac:InvoiceLine></Invoice>`;
   const badQty = good.replace('>6</cbc:InvoicedQuantity>', '>2</cbc:InvoicedQuantity>');
-  const g = checkDraftXml(good, o); const b = checkDraftXml(badQty, o);
+  const g = checkDraftXml(good, o, 'XPP', 'TST'); const b = checkDraftXml(badQty, o, 'XPP', 'TST');
   assert(Object.values(g).every(Boolean), JSON.stringify(g));
   assert(b['cantitati = comanda'] === false, JSON.stringify(b));
   return 'qty/price XML gate OK';
