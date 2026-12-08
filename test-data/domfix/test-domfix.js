@@ -1,6 +1,6 @@
 const path = require('path'); const ROOT = path.join(__dirname, '../..');
 const { chromium } = require(path.join(ROOT, 'node_modules/playwright')); const fs = require('fs'), Module = require('module');
-const { srv, state, setCodes } = require('./server.js');
+const { srv, state, setCodes, setBad } = require('./server.js');
 const swPath = path.join(ROOT, 'src/smartbillWeb.js'); const m = new Module(swPath, module); m.filename = swPath; m.paths = Module._nodeModulePaths(path.join(ROOT, 'src'));
 m._compile(fs.readFileSync(swPath, 'utf8') + '\nmodule.exports.Guard = Guard;', swPath); const { Guard } = m.exports;
 const R = require(path.join(ROOT, 'src/productResolver.js'));
@@ -45,8 +45,15 @@ const res = []; const T = (n, ok, ev) => { res.push(ok); console.log(`${ok ? 'PA
   // D. no-code account: fix of Cod
   setCodes(false); n = state.writes.length; err = null; try { await R.fixProduct(page, guard, '29317678', [{ field: 'Cod', to: '739113583031' }], { log }); } catch (e) { err = e; }
   T('D1 no-code account, Cod-only fix must NOT issue a write (field hidden => nothing to change)', !err && state.writes.length === n, `writes sent=${state.writes.length - n} err=${err && err.message.slice(0, 100)}`);
-  // E. guard behaviour on blocked write / .at comparison
-  const bl = { at: new Date().toISOString() }; T('E1 PR check `b.at > Date.now()-10000` can ever be true for guard.blocked entries (at is ISO string)', bl.at > Date.now() - 10000, `typeof at=${typeof bl.at}`);
+  // E. a write that the guard blocks (save sends an unexpected body) must be DETECTED: error thrown, 0 writes reach the server
+  setBad(true); setCodes(true); await fresh(); let nb = guard.blocked.length; n = state.writes.length; err = null; try { await R.fixProduct(page, guard, '29000010', [{ field: 'Cod', to: '739113583031' }], { log }); } catch (e) { err = e; }
+  T('E1 fixProduct: guard-blocked save is detected (throws) and nothing is written', !!err && state.writes.length === n, err ? err.message.slice(0, 140) : 'NO ERROR (blocked write reported as success)');
+  T('E1b guard.blocked grew for the unexpected body', guard.blocked.length > nb, `blocked=${guard.blocked.length - nb}`);
+  T('E1c guard.writeRe restored after failed fix', guard.writeRe === null);
+  await fresh(); nb = guard.blocked.length; n = state.writes.length; err = null; try { await R.createProduct(page, guard, R.planAutoCreate({ ...line, name: 'BAD SAVE', ean: '739113500001', carrefourCode: '1' }, profile, log), { log }); } catch (e) { err = e; }
+  T('E2 createProduct: guard-blocked save is detected (throws) and nothing is written', !!err && state.writes.length === n, err ? err.message.slice(0, 140) : 'NO ERROR');
+  T('E2c guard.writeRe restored after failed create', guard.writeRe === null);
+  setBad(false);
   console.log(`\nguard: blocked=${JSON.stringify(guard.blocked.map(x => x.method + ' ' + x.url))} writes=${guard.writes.length}; posts to fixture ajax: ${state.posts.length}; add/edit writes: ${state.writes.map(w => w.kind).join(',')}`);
   console.log(`DOMFIX ${res.filter(Boolean).length}/${res.length}`);
   await browser.close(); srv.close(); process.exit(0);

@@ -6,7 +6,7 @@ for (let i = 0; i < 425; i++) catalog.push({ id: String(29000000 + i), name: 'PR
 catalog[3] = { id: '29317678', name: 'SARATELE CHIMEN 400G', code: '', description: '14534188', price: '21.61', um: 'buc', vat: '11 %', cur: 'RON - Leu' };       // page 1, empty Cod, Descriere has CF code (partner shape)
 catalog[4] = { id: '29317700', name: 'SARATELE FENICUL CARBUNE 400G', code: 'SKU-ORIG', description: '', price: '23.05', um: 'buc', vat: '11 %', cur: 'RON - Leu' };   // Cod set (must NOT be overwritten), Descriere empty
 catalog[300] = { id: '29317999', name: 'SARATELE LATE ROW', code: '', description: '', price: '5.00', um: 'buc', vat: '11 %', cur: 'RON - Leu' };   // beyond first 50 rows
-const state = { writes: [], posts: [], codesVisible: true };
+const state = { writes: [], posts: [], codesVisible: true, bad: false };
 const vatOpts = ['11 %', '13.50 %', '6 %', '22 %', '20 %', '0 %'], curOpts = ['RON - Leu', 'EUR - Euro', 'USD - Dolar'];
 const opts = a => a.map(o => `<option value="${o}">${o}</option>`).join('');
 const html = () => `<!doctype html><html><head><meta charset=utf8><title>Nomenclatoare Produse</title><style>.modal{display:none}.modal.in{display:block}</style></head><body>
@@ -37,10 +37,10 @@ load(''); $('#search_field').addEventListener('keyup',e=>load(e.target.value)); 
 $('#show_add_product_modal').onclick=()=>{$('#add-product-modal').className='modal fade in'};
 $('#add_product_um').addEventListener('input',e=>{const ul=document.querySelector('ul.ui-autocomplete');ul.innerHTML=['A','buc','PCE','kg'].filter(u=>u.toLowerCase().startsWith(e.target.value.toLowerCase())).map(u=>'<li class="ui-menu-item"><div>'+u+'</div></li>').join('');ul.style.display='block';ul.querySelectorAll('li').forEach(li=>li.onclick=()=>{e.target.value=li.textContent;e.target.dataset.picked='1';ul.style.display='none'})});
 $('#add_product').onclick=async()=>{const um=$('#add_product_um');const p={name:$('#add_product_name').value,description:$('#add_product_description').value,code:$('#product_code').value,price:$('#add_product_price').value,um:um.value,umPicked:!!um.dataset.picked,currency:$('#add_product_currency').value,vat:$('#add_product_vat_code').value,vatIncluded:document.querySelector('[name=add_product_vat_included]:checked').value};
- const j=await post('addProduct='+encodeURIComponent(JSON.stringify(p)));if(j.successfully){$('#add-product-modal').className='modal fade';load('')}};
+ const j=await post(${state.bad?"'addProductX='":"'addProduct='"}+encodeURIComponent(JSON.stringify(p)));if(j.successfully){$('#add-product-modal').className='modal fade';load('')}};
 document.querySelector('.editBtn').onclick=async e=>{const b=e.target;if(b.textContent==='Modifica produs'){document.querySelectorAll('#view-edit-modal .disabled').forEach(x=>x.classList.remove('disabled'));b.textContent='Salveaza produs';$('#vt').textContent='Modificare date produs';return}
  const p={id:$('#view_product_id').value,name:$('#view_product_name').value,description:$('#view_product_description').value,code:$('#view_product_code').value,price:$('#view_product_price').value,um:$('#view_product_um').value,currency:$('#view_product_currency').value,vat:$('#view_product_vat_code').value};
- const j=await post('editProduct='+encodeURIComponent(JSON.stringify(p)));if(j.successfully){$('#view-edit-modal').className='modal fade';load('')}};
+ const j=await post(${state.bad?"'editProductX='":"'editProduct='"}+encodeURIComponent(JSON.stringify(p)));if(j.successfully){$('#view-edit-modal').className='modal fade';load('')}};
 </script></body></html>`;
 const srv = https.createServer({ key: fs.readFileSync(__dirname + '/key.pem'), cert: fs.readFileSync(__dirname + '/cert.pem') }, (req, res) => {
   let b = ''; req.on('data', d => b += d); req.on('end', () => {
@@ -50,13 +50,11 @@ const srv = https.createServer({ key: fs.readFileSync(__dirname + '/key.pem'), c
       if (/^addProduct=/.test(b)) { const p = JSON.parse(decodeURIComponent(b.slice(11))); state.writes.push({ kind: 'add', p }); if (!(parseFloat(p.price) > 0)) return res.end(JSON.stringify({ successfully: false, error: 'pret' }));
         catalog.unshift({ id: String(30000000 + state.writes.length), name: p.name, code: p.code, description: p.description, price: p.price, um: p.um, vat: p.vat, cur: p.currency }); return res.end('{"successfully":true}'); }
       if (/^editProduct=/.test(b)) { const p = JSON.parse(decodeURIComponent(b.slice(12))); state.writes.push({ kind: 'edit', p }); const c = catalog.find(x => x.id === p.id); if (c) Object.assign(c, { description: p.description, code: p.code || c.code }); return res.end('{"successfully":true}'); }
-      const q = new URLSearchParams(b); const s = (q.get('sSearch') || '').toLowerCase(); 
-      // R3.7-2: search by name/description/code ONLY (not ID), matching real SmartBill behavior
-      const rows = catalog.filter(c => !s || (c.name + c.description + c.code).toLowerCase().includes(s)).slice(0, 50);
+      const q = new URLSearchParams(b); const s = (q.get('sSearch') || '').toLowerCase(); const rows = catalog.filter(c => !s || (c.name + c.description + c.code + (process.env.DOM_SEARCH_ID === '1' ? c.id : '')).toLowerCase().includes(s)).slice(0, 50);
       return res.end(JSON.stringify({ rows }));
     }
     res.statusCode = 404; res.end('nf');
   });
 });
-module.exports = { srv, state, catalog, setCodes: v => { state.codesVisible = v; } };
+module.exports = { srv, state, catalog, setCodes: v => { state.codesVisible = v; }, setBad: v => { state.bad = v; } };
 if (require.main === module) srv.listen(8443, () => console.log('listening'));

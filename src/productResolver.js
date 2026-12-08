@@ -468,22 +468,14 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
   
   // Fill fields (real IDs from DOM dump)
   await page.locator('#add_product_name').fill(plan.Denumire);
+  await page.locator('#add_product_description').fill(plan.Descriere || '');
   
-  // R3.7-1: Account shape determines Cod/Descriere usage
-  // WITH Cod field: Cod=EAN, Descriere="EAN xxx CF yyy"
-  // WITHOUT Cod field (partner): Cod empty, Descriere=CF code only (partner convention)
+  // R3.7-1: Code field visibility determines Cod usage
+  // WITH Cod field: fill with plan.Cod (usually EAN)
+  // WITHOUT Cod field: skip (Descriere contains "EAN xxx CF yyy" tokenized format)
   const codeField = page.locator('#product_code');
-  const hasCodeField = await codeField.isVisible().catch(() => false);
-  
-  if (hasCodeField) {
-    // Account uses Cod field: EAN in Cod, full "EAN xxx CF yyy" in Descriere
+  if (await codeField.isVisible().catch(() => false)) {
     await codeField.fill(plan.Cod || '');
-    await page.locator('#add_product_description').fill(plan.Descriere || '');
-  } else {
-    // Account without Cod field: Carrefour code only in Descriere (partner convention)
-    // Extract CF code from plan.Descriere or use plan.Cod as fallback
-    const carrefourCode = plan.Descriere?.match(/CF\s+(\d+)/)?.[1] || plan.Cod || '';
-    await page.locator('#add_product_description').fill(carrefourCode);
   }
   
   // Price (required >0)
@@ -553,7 +545,7 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
  * Fix existing product: set Cod=EAN if Cod empty, Descriere=CF code if Descriere empty.
  * Never overwrites non-empty values. Uses REAL selectors: #view-edit-modal, .editBtn clicked twice.
  */
-async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}) {
+async function fixProduct(page, guard, productId, fixes, { name = null, log = () => {} } = {}) {
   const BASE = 'https://cloud.smartbill.ro';
   const dismissCookies = async () => {
     const b = await page.locator('#onetrust-accept-btn-handler').first();
@@ -568,8 +560,7 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   await dismissCookies();
   
   // R3.7-2: Search by product name or code (what real SmartBill search matches), NOT internal id
-  // Extract product name from opts if provided
-  const productName = opts.name || null;
+  const productName = name;
   const searchField = page.locator('#search_field');
   
   if (productName && await searchField.isVisible().catch(() => false)) {
