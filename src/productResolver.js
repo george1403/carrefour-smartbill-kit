@@ -494,6 +494,9 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
     return body.includes('addProduct=');
   };
   
+  // R2.4-e: record guard.blocked.length before click
+  const blockedBefore = guard.blocked.length;
+  
   // Click save: a#add_product
   const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('addProduct='), { timeout: 30000 }).catch(() => null);
   await page.locator('a#add_product').click({ timeout: 10000 });
@@ -502,18 +505,20 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
   
   guard.writeRe = originalWriteRe;
   
-  // Check response
-  if (resp) {
-    const json = await resp.json().catch(() => null);
-    if (json && !json.successfully) {
-      throw new Error(`[createProduct] SmartBill rejected: ${JSON.stringify(json)}`);
-    }
+  // R2.4-e: check if write was blocked (guard.blocked grew)
+  if (guard.blocked.length > blockedBefore) {
+    const blocked = guard.blocked.slice(blockedBefore);
+    throw new Error(`[createProduct] Write blocked by guard: ${JSON.stringify(blocked.map(b => b.url))}`);
   }
   
-  // Check guard didn't block
-  const blocked = guard.blocked.filter(b => b.at > Date.now() - 10000);
-  if (blocked.length > 0) {
-    throw new Error(`[createProduct] Guard blocked ${blocked.length} requests: ${blocked.map(b => `${b.method} ${b.url}`).join(', ')}`);
+  // Check response
+  if (!resp) {
+    throw new Error(`[createProduct] No response from SmartBill (save may have failed)`);
+  }
+  
+  const json = await resp.json().catch(() => null);
+  if (json && json.successfully === false) {
+    throw new Error(`[createProduct] SmartBill rejected: ${JSON.stringify(json)}`);
   }
   
   log(`[createProduct] Created: ${plan.Denumire}`);
@@ -539,10 +544,18 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   await page.waitForTimeout(3000);
   await dismissCookies();
   
-  // Search for product by ID (or name) - click edit link a.nom_edit[value=productId]
+  // R2.4-c: Search before edit (partner has 425 products, paging 50; row 300 not in DOM without search)
+  const searchField = page.locator('#search_field');
+  if (await searchField.isVisible().catch(() => false)) {
+    await searchField.fill(productId);
+    // Wait for list reload (DataTables POST to /nomenclator/produse/ajax/)
+    await page.waitForTimeout(2000);
+  }
+  
+  // Click edit link a.nom_edit[value=productId]
   const editLink = page.locator(`a.nom_edit[value="${productId}"]`);
   if (await editLink.count() === 0) {
-    throw new Error(`[fixProduct] Product ${productId} not found in list`);
+    throw new Error(`[fixProduct] Product ${productId} not found in list (after search)`);
   }
   await editLink.click({ timeout: 10000 });
   await page.waitForTimeout(1500);
@@ -555,18 +568,23 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   await editBtn.click({ timeout: 10000 });
   await page.waitForTimeout(1000);
   
-  // Now fields are editable, apply fixes
+  // Now fields are editable, apply fixes; R2.4-d: track if anything actually changed
+  let actualChanges = 0;
   for (const fix of fixes) {
     if (fix.field === 'Cod') {
       const el = page.locator('#view_product_code');
+      // R2.4-d: check if field is visible (account without product codes has #view_product_code hidden)
       if (await el.isVisible().catch(() => false)) {
         const current = await el.inputValue();
         if (!current || !current.trim()) {
           await el.fill(fix.to);
           log(`[fixProduct] Set Cod=${fix.to}`);
+          actualChanges++;
         } else {
           log(`[fixProduct] Cod already set to "${current}", not overwriting`);
         }
+      } else {
+        log(`[fixProduct] Cod field hidden (account without product codes), skipping`);
       }
     } else if (fix.field === 'Descriere') {
       const el = page.locator('#view_product_description');
@@ -575,11 +593,24 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
         if (!current || !current.trim()) {
           await el.fill(fix.to);
           log(`[fixProduct] Set Descriere=${fix.to}`);
+          actualChanges++;
         } else {
           log(`[fixProduct] Descriere already set to "${current}", not overwriting`);
         }
       }
     }
+  }
+  
+  // R2.4-d: skip save if nothing changed (no-op write)
+  if (actualChanges === 0) {
+    log(`[fixProduct] No fields changed, closing modal without save`);
+    guard.writeRe = originalWriteRe;
+    // Close modal without saving (click cancel or just navigate away)
+    const closeBtn = page.locator('#view-edit-modal .modal-header .close, #view-edit-modal button').filter({ hasText: /cancel|inchide|close/i }).first();
+    if (await closeBtn.count() > 0) {
+      await closeBtn.click().catch(() => {});
+    }
+    return { fixed: false, noop: true, productId };
   }
   
   // Guard: allow POST /nomenclator/produse/ajax/ with body editProduct=
@@ -591,6 +622,9 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
     return body.includes('editProduct=');
   };
   
+  // R2.4-e: record guard.blocked.length before click (not timestamp comparison - at is ISO string)
+  const blockedBefore = guard.blocked.length;
+  
   // Click .editBtn second time: "Salveaza produs"
   const respP = page.waitForResponse(r => r.request().method() === 'POST' && /\/nomenclator\/produse\/ajax\/?$/.test(new URL(r.url()).pathname) && (r.request().postData() || '').includes('editProduct='), { timeout: 30000 }).catch(() => null);
   await editBtn.click({ timeout: 10000 });
@@ -599,12 +633,20 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   
   guard.writeRe = originalWriteRe;
   
+  // R2.4-e: check if write was blocked (guard.blocked grew)
+  if (guard.blocked.length > blockedBefore) {
+    const blocked = guard.blocked.slice(blockedBefore);
+    throw new Error(`[fixProduct] Write blocked by guard: ${JSON.stringify(blocked.map(b => b.url))}`);
+  }
+  
   // Check response
-  if (resp) {
-    const json = await resp.json().catch(() => null);
-    if (json && !json.successfully) {
-      throw new Error(`[fixProduct] SmartBill rejected: ${JSON.stringify(json)}`);
-    }
+  if (!resp) {
+    throw new Error(`[fixProduct] No response from SmartBill (save may have failed)`);
+  }
+  
+  const json = await resp.json().catch(() => null);
+  if (json && json.successfully === false) {
+    throw new Error(`[fixProduct] SmartBill rejected: ${JSON.stringify(json)}`);
   }
   
   log(`[fixProduct] Fixed product ${productId}`);
