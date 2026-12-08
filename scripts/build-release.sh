@@ -30,8 +30,6 @@ mkdir -p "$WIN_DIR"
 
 # Copy essential files
 cp -r bin src data profiles scripts test-data "$WIN_DIR/"
-# R3 §c: Exclude test-data/domfix/*.pem (self-signed test certs)
-rm -f "$WIN_DIR/test-data/domfix/key.pem" "$WIN_DIR/test-data/domfix/cert.pem"
 cp package.json package-lock.json .kit-commit .node-version "$WIN_DIR/"
 cp *.bat *.ps1 *.command *.sh "$WIN_DIR/" 2>/dev/null || true
 cp -r node_modules "$WIN_DIR/" 2>/dev/null || mkdir -p "$WIN_DIR/node_modules"
@@ -39,6 +37,9 @@ cp README*.md "$WIN_DIR/" 2>/dev/null || true
 
 # Create empty required directories
 mkdir -p "$WIN_DIR/out" "$WIN_DIR/logs" "$WIN_DIR/.runtime"
+
+# R3 §c: Exclude test-data/domfix/*.pem (self-signed test certs)
+rm -f "$WIN_DIR/test-data/domfix/key.pem" "$WIN_DIR/test-data/domfix/cert.pem"
 
 # Create Windows ZIP
 cd "$BUILD_DIR"
