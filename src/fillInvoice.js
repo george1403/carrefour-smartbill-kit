@@ -1010,8 +1010,10 @@ async function run(profile, opts = {}) {
       
       // Handle missing products
       if (result.match === 'missing') {
-        // R2.4-h: explicit opt-in (=== true), not implicit (!== false where undefined is truthy)
-        const autoCreate = cfg.smartbill?.nomenclatorAutoCreate === true;
+        // R3.5: auto-create ON by default for generic profiles, OFF for legacy (delios/pure-therapy)
+        // Legacy profiles stay OFF; generic profiles ON unless explicitly false
+        const isLegacy = profile.name && /delios|pure-therapy|puretherapy/i.test(profile.name);
+        const autoCreate = !isLegacy && cfg.smartbill?.nomenclatorAutoCreate !== false;
         if (!autoCreate) {
           throw Object.assign(new Error(
             `Produsul "${l.name}" (EAN ${l.ean}, cod Carrefour ${l.carrefourCode || '-'}) nu exista in SmartBill. ` +
