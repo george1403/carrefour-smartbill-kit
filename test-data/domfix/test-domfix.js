@@ -1,8 +1,9 @@
-const { chromium } = require('/tmp/k022/node_modules/playwright'); const fs = require('fs'), Module = require('module');
+const path = require('path'); const ROOT = path.join(__dirname, '../..');
+const { chromium } = require(path.join(ROOT, 'node_modules/playwright')); const fs = require('fs'), Module = require('module');
 const { srv, state, setCodes } = require('./server.js');
-const swPath = '/tmp/k022/src/smartbillWeb.js'; const m = new Module(swPath, module); m.filename = swPath; m.paths = Module._nodeModulePaths('/tmp/k022/src');
+const swPath = path.join(ROOT, 'src/smartbillWeb.js'); const m = new Module(swPath, module); m.filename = swPath; m.paths = Module._nodeModulePaths(path.join(ROOT, 'src'));
 m._compile(fs.readFileSync(swPath, 'utf8') + '\nmodule.exports.Guard = Guard;', swPath); const { Guard } = m.exports;
-const R = require('/tmp/k022/src/productResolver.js');
+const R = require(path.join(ROOT, 'src/productResolver.js'));
 const res = []; const T = (n, ok, ev) => { res.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${n}${ev ? ' :: ' + ev : ''}`); };
 (async () => {
   await new Promise(r => srv.listen(8443, r));

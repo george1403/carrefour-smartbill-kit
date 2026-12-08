@@ -568,6 +568,9 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   await editBtn.click({ timeout: 10000 });
   await page.waitForTimeout(1000);
   
+  // Guard: save original writeRe before any changes (needed for early return case)
+  const originalWriteRe = guard.writeRe;
+  
   // Now fields are editable, apply fixes; R2.4-d: track if anything actually changed
   let actualChanges = 0;
   for (const fix of fixes) {
@@ -604,7 +607,6 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   // R2.4-d: skip save if nothing changed (no-op write)
   if (actualChanges === 0) {
     log(`[fixProduct] No fields changed, closing modal without save`);
-    guard.writeRe = originalWriteRe;
     // Close modal without saving (click cancel or just navigate away)
     const closeBtn = page.locator('#view-edit-modal .modal-header .close, #view-edit-modal button').filter({ hasText: /cancel|inchide|close/i }).first();
     if (await closeBtn.count() > 0) {
@@ -614,7 +616,6 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   }
   
   // Guard: allow POST /nomenclator/produse/ajax/ with body editProduct=
-  const originalWriteRe = guard.writeRe;
   guard.writeRe = req => {
     const url = new URL(req.url());
     if (!/^\/nomenclator\/produse\/ajax\/?$/i.test(url.pathname)) return false;
