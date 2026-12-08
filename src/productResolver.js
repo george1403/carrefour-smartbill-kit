@@ -135,25 +135,27 @@ function normalizeCatalog(rows, log = () => {}) {
     const sku = skuCol && row[skuCol] ? String(row[skuCol]).trim() : null;
     
     // Extract codes from ALL columns that look like codes (for matching)
-    // R3.7-1: tokenize cells to handle "EAN 739113583999 CF 14534999" format
+    // R4: ALWAYS tokenize (even code-like cells) to handle "EAN 739113583999 CF 14534999"
+    // R4.7-5: skip id/colN columns (8-digit IDs shouldn't match as CF codes)
     const codes = [];
     for (const [col, val] of Object.entries(row)) {
       if (!val) continue;
+      if (col === 'id' || /^col\d+$/i.test(col)) continue; // R4.7-5: exclude internal columns
       const raw = String(val).trim();
       
       // Try whole value first (for single-code cells)
       if (isCodeLike(raw)) {
         const g = gtin(raw);
         codes.push({ col, raw, gtin: g });
-      } else {
-        // Tokenize: split on non-alphanumeric, check each token
-        const tokens = raw.split(/[^A-Za-z0-9]+/).filter(t => t.length >= 6);
-        for (const token of tokens) {
-          const g = gtin(token);
-          // Accept as code if: valid GTIN, or 8 digits (Carrefour code pattern)
-          if (g || /^\d{8}$/.test(token)) {
-            codes.push({ col, raw: token, gtin: g });
-          }
+      }
+      
+      // R4.7-1: ALWAYS tokenize in addition to whole-value check
+      const tokens = raw.split(/[^A-Za-z0-9]+/).filter(t => t.length >= 6 && t !== raw);
+      for (const token of tokens) {
+        const g = gtin(token);
+        // Accept as code if: valid GTIN, or 8 digits (Carrefour code pattern)
+        if (g || /^\d{8}$/.test(token)) {
+          codes.push({ col, raw: token, gtin: g });
         }
       }
     }
@@ -697,7 +699,8 @@ async function verifyProductCreated(page, line, { log = () => {} } = {}) {
   
   // R3.7-1: Use matchProduct for consistent matching logic (not includes())
   const catalog = normalizeCatalog(products, log);
-  const result = matchProduct(line, catalog, log);
+  // R4.7-4: third param is pins (for pinned IDs), not log
+  const result = matchProduct(line, catalog, {});
   
   if (result.match === 'missing') {
     throw Object.assign(
@@ -706,7 +709,8 @@ async function verifyProductCreated(page, line, { log = () => {} } = {}) {
     );
   }
   
-  if (result.match === 'ambiguous') {
+  // R4.7-4: matchProduct returns 'conflict' (not 'ambiguous')
+  if (result.match === 'conflict') {
     const ids = result.candidates.map(p => `${p.id} ${p.name}`).join(', ');
     throw Object.assign(
       new Error(`[verifyProductCreated] STOP: Re-read found ${result.candidates.length} products matching: ${ids}. Duplicates exist.`),
