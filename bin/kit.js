@@ -93,7 +93,7 @@ Coduri de iesire: 0 ok, 1 eroare, 2 oprit (ar fi dubla), 3 autentificare Carrefo
     const saves = draftOnly || flag('issue'); const unlock = saves ? require('../src/auto').lock(profile.dirs.out) : () => {};
     if (!unlock) throw require('../src/errors').kitError('BUSY', 'Programul lucreaza deja (verificare automata sau ciorne in bloc). Nu am facut ciorna acum, ca sa nu lucram doi deodata.');
     let r; try { r = await require('../src/fillInvoice').run(profile, { orderNo: nr, orderFile: opt('order-file'),
-      issue: flag('issue'), draftOnly, probeSave: flag('probe-save'), headed: flag('headed'), log: m => console.log(m) }); } finally { unlock(); }
+      issue: flag('issue'), draftOnly, probeSave: flag('probe-save'), headed: flag('headed'), planOnly: flag('plan-only'), log: m => console.log(m) }); } finally { unlock(); }
     console.log('\n' + require('../src/report').fillSummary(r));
     if (flag('json')) console.log(JSON.stringify({ mode: r.mode, deliveryAddress: r.deliveryAddress, issued: r.issued, filledShot: r.filledShot }, null, 2));
     return;

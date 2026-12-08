@@ -947,6 +947,8 @@ async function run(profile, opts = {}) {
   const out = path.join(profile.dirs.out, 'fill', `${order.orderNo}-${Date.now()}`); fs.mkdirSync(out, { recursive: true });
   // rule: the invoice line name is ALWAYS the Carrefour portal description (BT-153), whatever older profiles say
   const cfg = { ...profile.cfg, smartbill: { ...(profile.cfg.smartbill || {}), carrefourLineName: true } }; const cf = JSON.parse(fs.readFileSync(path.join(profile.root, 'data/carrefour.json'), 'utf8'));
+  // v0.2.2: PR7-REVIEW - pass dueDays from profile to order for XML check
+  order.dueDays = cfg.smartbill?.dueDays || 7;
   const disc = path.join(profile.dirs.out, 'discovered-smartbill.json');
   const productMode = cfg.smartbill?.productMode || 'catalog';
   let products = fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).products || [] : [];
@@ -1045,9 +1047,9 @@ async function run(profile, opts = {}) {
       const proposedFixes = proposeFix(chosen, l, log);
       
       if (proposedFixes && proposedFixes.fixes.length > 0) {
-        plan.lines.push({ ...l, smartbill: smartbillMatch, _pickedExisting: true, _sgrService: isSgrDepositLine(l), needsFix: true, proposedFixes: proposedFixes.fixes });
+        plan.lines.push({ ...l, smartbill: smartbillMatch, _sgrService: isSgrDepositLine(l), needsFix: true, proposedFixes: proposedFixes.fixes });
       } else {
-        plan.lines.push({ ...l, smartbill: smartbillMatch, _pickedExisting: true, _sgrService: isSgrDepositLine(l) });
+        plan.lines.push({ ...l, smartbill: smartbillMatch, _sgrService: isSgrDepositLine(l) });
       }
       continue;
     }
@@ -1076,7 +1078,7 @@ async function run(profile, opts = {}) {
       }
     }
     if (!m || m.ambiguous) throw Object.assign(new Error(`Produsul "${l.name}" (EAN ${l.ean}) ${m ? 'se potriveste cu mai multe produse din SmartBill: ' + m.ambiguous.join('; ') : 'nu exista in lista de produse SmartBill'}. Adauga-l in SmartBill (Nomenclatoare > Produse) cu acelasi cod EAN, apoi incearca din nou.`), { code: 'NEEDS_HUMAN' });
-    plan.lines.push({ ...l, smartbill: m, _pickedExisting: true, _sgrService: isSgrDepositLine(l) });
+    plan.lines.push({ ...l, smartbill: m, _sgrService: isSgrDepositLine(l) });
   }
   // automat/--issue: free text lines default to allowFreeText: true when productMode='free'
   const allowFreeForMode = productMode === 'free' || cfg.auto?.allowFreeText;
@@ -1516,7 +1518,7 @@ async function run(profile, opts = {}) {
  *  v0.2.0: mandatory BT-13 (order ref), BT-71 (delivery GLN 0088), BT-157 (EAN 0160 per line), BT-46 (buyer reg J40/7766/2007).
  *  v0.2.2: fix XML verification - strip comments/xmlns, use match() instead of RegExp.$1, add more checks. */
 const xmlEsc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function checkDraftXml(x, order, unitCode = 'XPP') {
+function checkDraftXml(x, order, unitCode = 'XPP', series = null) {
   // Strip XML comments and empty xmlns attributes
   const xml = x.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+xmlns=""/g, '');
   
@@ -1553,10 +1555,11 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
     if (l.price == null) return true;
     const p = prices[i];
     if (!p || !Number.isFinite(p.net)) return false;
-    // PriceAmount is unit net; allow tiny float noise
+    // v0.2.2 PR7-REVIEW: PriceAmount-only mutation must FAIL (SmartBill stores price in gestiune,
+    // never editable after save, so invoice with mutated price cannot be completed).
+    // Require exact PriceAmount match (allow tiny float noise only)
     if (Math.abs(p.net - Number(l.price)) < 0.02) return true;
-    // Some exporters put VAT-inclusive; accept line extension ≈ qty*price
-    if (l.qty != null && Number.isFinite(p.line) && Math.abs(p.line - Number(l.qty) * Number(l.price)) < 0.05) return true;
+    // No fallback to line extension for price mismatch: reject any PriceAmount mutation
     return false;
   });
   
@@ -1576,7 +1579,14 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
     const m = b.match(/<cac:Item>[\s\S]*?<cac:StandardItemIdentification>[\s\S]*?<cbc:ID\s+schemeID="0160">([^<]*)<\/cbc:ID>/);
     return m ? m[1].trim() : null;
   });
-  const eansMissing = order.lines.filter((l, i) => l.ean && !bt157Eans[i]).map((l, i) => `linia ${i + 1} ${l.name} (EAN ${l.ean})`);
+  // v0.2.2 PR7-REVIEW: fix line number bug - track original index, not filter index
+  const eansMissing = [];
+  for (let i = 0; i < order.lines.length; i++) {
+    const l = order.lines[i];
+    if (l.ean && !bt157Eans[i]) {
+      eansMissing.push(`linia ${i + 1} ${l.name} (EAN ${l.ean})`);
+    }
+  }
   
   // v0.2.2: Additional checks - BT-156 (buyer item id = Carrefour code), due date, series/number, totals
   const bt156ItemIds = items.map(b => {
@@ -1585,9 +1595,10 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
   });
   const bt156Missing = order.lines.filter((l, i) => l.carrefourCode && bt156ItemIds[i] !== String(l.carrefourCode)).map((l, i) => `linia ${i + 1} ${l.name} (CF ${l.carrefourCode})`);
   
-  // Check series and number present
+  // Check series and number present and matches profile series prefix (v0.2.2 PR7-REVIEW)
   const seriesMatch = xml.match(/<cbc:ID>([^<]+)<\/cbc:ID>/);
   const seriesNumber = seriesMatch ? seriesMatch[1] : null;
+  const seriesOk = !!seriesNumber && (!series || seriesNumber.startsWith(series));
   
   // Check due date = issue date + dueDays (default 7)
   const issueDateMatch = xml.match(/<cbc:IssueDate>(\d{4}-\d{2}-\d{2})<\/cbc:IssueDate>/);
@@ -1612,7 +1623,7 @@ function checkDraftXml(x, order, unitCode = 'XPP') {
     'BT-46 (buyer J40)': !!bt46BuyerReg,
     'BT-156 (buyer item id)': bt156Missing.length === 0,
     'BT-157 (EAN 0160 toate liniile)': eansMissing.length === 0,
-    'series/number': !!seriesNumber,
+    'series/number': seriesOk,
     'due date': dueDateOk,
   };
   if (linesWithQty.length) out['cantitati = comanda'] = qtyOk;
@@ -1688,7 +1699,7 @@ async function issueNow(page, s, profile, order, shot, log, { draftOnly = false,
     let pv = null; try { pv = await D.downloadXml(page, rec.invoiceId, path.dirname(rec.shot)); } catch (e) { pv = { xmlError: e.message.split('\n')[0] }; }
     rec.draftXml = pv.xml || pv.xmlError || null;
     if (pv.xml) { const x = fs.readFileSync(pv.xml, 'utf8'); const cfj = JSON.parse(fs.readFileSync(path.join(profile.root, 'data', 'carrefour.json'), 'utf8'));
-      rec.draftXmlCheck = checkDraftXml(x, order, cfj.unitCode || 'XPP');
+      rec.draftXmlCheck = checkDraftXml(x, order, cfj.unitCode || 'XPP', cfg.smartbill?.series || null);
       if (Object.values(rec.draftXmlCheck).some(v => !v)) { rec.status = draftOnly ? 'draft-only' : 'draft-stopped'; L[order.orderNo] = rec; save(); throw kerr('NEEDS_HUMAN', 'STOP: XML-ul ciornei nu contine ' + JSON.stringify(rec.draftXmlCheck) + ' (ciorna ramane nefinalizata)'); } }
     if (draftOnly) { rec.status = 'draft-only'; L[order.orderNo] = rec; save(); log(`CIORNA (nefinalizata): id ${rec.invoiceId}; XML: ${rec.draftXml}`); return rec; }
     // automat: no XML, or SmartBill reports e-Factura validation errors -> do not finalize (a final invoice cannot be edited)
