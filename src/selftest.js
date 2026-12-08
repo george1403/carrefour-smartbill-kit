@@ -25,9 +25,13 @@ async function run() {
   const aiInst = installed.filter(n => AI.test(n)); (aiInst.length ? no : ok)(`node_modules fara pachete AI/LLM (${installed.length} pachete verificate)${aiInst.length ? ': ' + aiInst.join(', ') : ''}`);
   try { const pl = require('./auto').plan([{ orderNo: '1', date: '19.10.2026' }, { orderNo: '2', date: '19.10.2026', invoiceNumbers: '7' }, { orderNo: '03', date: '19.10.2026' }], { cfg: { auto: { startFrom: '2026-10-19' } }, ledgers: { drafts: { '3': {} } }, state: {}, today: '2026-10-19' });
     (pl.map(x => !!x.skip).join() === 'false,true,true' ? ok : no)('regula auto: doar comenzile noi, nefacturate'); require('./schedule').install({ dryRun: true }); ok('programare automata (' + process.platform + ')'); } catch (e) { no('auto/schedule: ' + e.message); }
-  try { const fi = require('./fillInvoice'); const o = { orderNo: '1', store: { gln: '2' }, lines: [{ name: 'A & B 50G' }] };
-    const x = '<i>1 2<cac:InvoiceLine xmlns=""><cbc:InvoicedQuantity unitCode="XPP">1</cbc:InvoicedQuantity><cac:Item><cbc:Name>A &amp; B 50G</cbc:Name></cac:Item></cac:InvoiceLine></i>';
-    (Object.values(fi.checkDraftXml(x, o)).every(Boolean) && !Object.values(fi.checkDraftXml(x.replace('A &amp; B 50G', 'Alt nume'), o)).every(Boolean) ? ok : no)('verificare XML: nume linie = descriere Carrefour, U.M. XPP');
+  // R4.7-2: use full valid Carrefour XML (not minimal stub) so checkDraftXml passes
+  try { const fi = require('./fillInvoice'); const fs = require('fs'); const path = require('path');
+    const xmlPath = path.join(__dirname, '..', 'test-data', 'xml-valid-carrefour.xml');
+    const x = fs.readFileSync(xmlPath, 'utf8');
+    // Order and GLN must match the XML content (206008, 2200000123456)
+    const o = { orderNo: '206008', store: { gln: '2200000123456' }, lines: [{ name: 'SARATELE CHIMEN 400G' }] };
+    (Object.values(fi.checkDraftXml(x, o)).every(Boolean) && !Object.values(fi.checkDraftXml(x.replace('SARATELE CHIMEN 400G', 'Alt nume'), o)).every(Boolean) ? ok : no)('verificare XML e-Factura: BT-13 ref, BT-71 GLN, BT-46 J40, nume linie');
     const ec = require('./errors').classify; (ec({ code: 'CAPTCHA', message: 'x' }).exit === 3 && ec(new Error('page.goto: net::ERR_INTERNET_DISCONNECTED')).exit === 5 ? ok : no)('coduri de iesire (3 = autentificare Carrefour, 5 = fara internet)');
   } catch (e) { no('verificari rapide: ' + e.message); }
   // Pin map: flavor conflict must not force wrong stock (Mentolime name + Ghimbiruta EAN).
