@@ -51,8 +51,8 @@ const srv = https.createServer({ key: fs.readFileSync(__dirname + '/key.pem'), c
         catalog.unshift({ id: String(30000000 + state.writes.length), name: p.name, code: p.code, description: p.description, price: p.price, um: p.um, vat: p.vat, cur: p.currency }); return res.end('{"successfully":true}'); }
       if (/^editProduct=/.test(b)) { const p = JSON.parse(decodeURIComponent(b.slice(12))); state.writes.push({ kind: 'edit', p }); const c = catalog.find(x => x.id === p.id); if (c) Object.assign(c, { description: p.description, code: p.code || c.code }); return res.end('{"successfully":true}'); }
       const q = new URLSearchParams(b); const s = (q.get('sSearch') || '').toLowerCase(); 
-      // Fix: search by ID too (fixProduct searches by productId)
-      const rows = catalog.filter(c => !s || (c.id + c.name + c.description + c.code).toLowerCase().includes(s)).slice(0, 50);
+      // R3.7-2: search by name/description/code ONLY (not ID), matching real SmartBill behavior
+      const rows = catalog.filter(c => !s || (c.name + c.description + c.code).toLowerCase().includes(s)).slice(0, 50);
       return res.end(JSON.stringify({ rows }));
     }
     res.statusCode = 404; res.end('nf');

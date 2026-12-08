@@ -1126,7 +1126,8 @@ async function run(profile, opts = {}) {
         const fixes = line.proposedFixes;
         if (fixes && fixes.length > 0) {
           log(`Fixing product ${line.smartbill.id}: ${fixes.map(f => `${f.field}=${f.to}`).join(', ')}`);
-          await require('./productResolver').fixProduct(page, s.guard, line.smartbill.id, fixes, { log });
+          // R3.7-2: pass product name for search
+          await require('./productResolver').fixProduct(page, s.guard, line.smartbill.id, fixes, { name: line.smartbill.name, log });
           
           // Verify still matches
           const verified = await require('./productResolver').verifyProductCreated(page, line, { log });

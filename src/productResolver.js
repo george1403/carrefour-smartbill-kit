@@ -567,18 +567,23 @@ async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}
   await page.waitForTimeout(3000);
   await dismissCookies();
   
-  // R2.4-c: Search before edit (partner has 425 products, paging 50; row 300 not in DOM without search)
+  // R3.7-2: Search by product name or code (what real SmartBill search matches), NOT internal id
+  // Extract product name from opts if provided
+  const productName = opts.name || null;
   const searchField = page.locator('#search_field');
-  if (await searchField.isVisible().catch(() => false)) {
-    await searchField.fill(productId);
+  
+  if (productName && await searchField.isVisible().catch(() => false)) {
+    // Search by name (best match for SmartBill's quick search)
+    await searchField.fill(productName);
     // Wait for list reload (DataTables POST to /nomenclator/produse/ajax/)
-    await page.waitForTimeout(2000);
+    await page.waitForResponse(r => r.url().includes('/nomenclator/produse/ajax/') && r.request().method() === 'POST', { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(1000);
   }
   
   // Click edit link a.nom_edit[value=productId]
   const editLink = page.locator(`a.nom_edit[value="${productId}"]`);
   if (await editLink.count() === 0) {
-    throw new Error(`[fixProduct] Product ${productId} not found in list (after search)`);
+    throw new Error(`[fixProduct] Product ${productId} "${productName || '?'}" not found in list (after search by name)`);
   }
   await editLink.click({ timeout: 10000 });
   await page.waitForTimeout(1500);
