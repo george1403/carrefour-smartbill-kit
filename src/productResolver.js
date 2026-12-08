@@ -331,13 +331,24 @@ function resolveDuplicates(line, candidates, matchType, log = () => {}) {
  * Propose fixes for chosen product: set Cod=EAN if empty, Descriere=CF code if empty.
  * Never overwrite existing non-empty values.
  */
-function proposeFix(product, line, log = () => {}) {
+// R2.4-b: Only propose when matched by NEITHER EAN NOR CF code
+function proposeFix(product, line, matchType, log = () => {}) {
   const fixes = [];
+  
+  // R2.4-b: Don't propose fixes if product already matched by EAN, CF code, or pin
+  if (['ean', 'carrefourCode', 'pin'].includes(matchType)) {
+    log(`[proposeFix] Product ${product.id}: no fixes (already matched by ${matchType})`);
+    return null;
+  }
   
   // Check if Cod is empty or only has non-EAN codes
   const hasEanInCod = product.codes.some(c => c.col.match(/^Cod/i) && c.gtin);
   if (!hasEanInCod && line.ean) {
-    fixes.push({ field: 'Cod', from: null, to: line.ean, reason: 'EAN missing in Cod' });
+    // Only propose if account uses product codes (Cod column visible)
+    const hasCodeColumn = product._raw && Object.keys(product._raw).some(k => /^Cod(\s+produs)?$/i.test(k));
+    if (hasCodeColumn) {
+      fixes.push({ field: 'Cod', from: null, to: line.ean, reason: 'EAN missing in Cod' });
+    }
   }
   
   // Check if Descriere has Carrefour code
@@ -350,7 +361,7 @@ function proposeFix(product, line, log = () => {}) {
     // Only propose if Descriere column exists and is empty
     const descriereEmpty = !product._raw?.Descriere || !String(product._raw.Descriere).trim();
     if (descriereEmpty) {
-      fixes.push({ field: 'Descriere', from: null, to: line.carrefourCode, reason: 'Carrefour code missing' });
+      fixes.push({ field: 'Descriere', from: null, to: `EAN ${line.ean || ''} CF ${line.carrefourCode}`.trim(), reason: 'CF code missing' });
     }
   }
   
@@ -401,7 +412,8 @@ function planAutoCreate(line, profile, log = () => {}) {
     Descriere: descriere,
     'U.M.': unit,
     'Tip produs': '', // Let SmartBill default
-    'Cota TVA': vat != null ? `${vat}%` : '11%',
+    // R2.4-a: real SmartBill VAT option label is '11 %' (with space), not '11%'
+    'Cota TVA': vat != null ? `${vat} %` : '11 %',
     Pret: netPrice,
     Moneda: 'RON',
   };

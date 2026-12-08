@@ -1042,9 +1042,9 @@ async function run(profile, opts = {}) {
         how: result.match,
       };
       
-      // Check if product needs fixes
+      // Check if product needs fixes (R2.4-b: only when matched by neither EAN nor CF)
       const { proposeFix } = require('./productResolver');
-      const proposedFixes = proposeFix(chosen, l, log);
+      const proposedFixes = proposeFix(chosen, l, result.match, log);
       
       if (proposedFixes && proposedFixes.fixes.length > 0) {
         plan.lines.push({ ...l, smartbill: smartbillMatch, _sgrService: isSgrDepositLine(l), needsFix: true, proposedFixes: proposedFixes.fixes });
@@ -1087,9 +1087,14 @@ async function run(profile, opts = {}) {
   wf(path.join(out, 'plan.json'), JSON.stringify(plan, null, 2));
   log(`Plan: comanda ${order.orderNo}, magazin ${order.store.name} GLN ${order.store.gln}, ${plan.lines.length} linii, serie ${plan.series}, aviz ${plan.despatchId}`);
   
+  // R2.4-f: --plan-only must return right after plan.json (never open SmartBill)
+  if (opts.planOnly) {
+    return { planOnly: true, plan, out };
+  }
+  
   // v0.2.2: Execute nomenclator changes (create/fix) before opening SmartBill invoice form
   const nomenclatorChanges = { created: [], fixed: [] };
-  if (productMode === 'resolve' && !opts.planOnly && (plan.lines.some(l => l.needsCreate) || plan.lines.some(l => l.needsFix))) {
+  if (productMode === 'resolve' && (plan.lines.some(l => l.needsCreate) || plan.lines.some(l => l.needsFix))) {
     log('Opening SmartBill session for nomenclator changes...');
     const s = await openSession({ profile, headless: !headed, log });
     const page = s.page;
