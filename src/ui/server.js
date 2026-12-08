@@ -183,10 +183,11 @@ function create({ demo = null, idleMs = 30 * 60e3, log = () => {} } = {}) {
         if (def.confirm && a.confirm !== true) return json(res, 400, { error: 'confirm', message: 'Confirma intai.' });
         const r = start(a.action, a); return json(res, r.ok ? 200 : 409, r);
       }
+      // Alexandru §3: pass --yes (bin/kit.js already supports it), not KIT_BULK_CONFIRM (gated by testenv)
       if (u.pathname === '/api/bulk-create') { // only after a list in THIS session, with its exact count, confirmed in the page
         if (a.confirm !== true || !bulkOffer || a.offer !== bulkOffer.id || Number(a.count) !== bulkOffer.count || Date.now() - bulkOffer.at > 30 * 60e3) return json(res, 400, { error: 'confirm', message: 'Fa intai lista (Ciorne in bloc) si confirma numarul de ciorne.' });
         const offer = bulkOffer; bulkOffer = null;
-        const r = start('bulk-create', {}, { KIT_BULK_CONFIRM: 'da' }); if (!r.ok) bulkOffer = offer; return json(res, r.ok ? 200 : 409, r);
+        const r = start('bulk-create', { args: ['bulk-ciorne', '--yes'] }); if (!r.ok) bulkOffer = offer; return json(res, r.ok ? 200 : 409, r);
       }
       if (u.pathname === '/api/import') { // only the folder found by 'import-list' in THIS session, named and confirmed in the page
         if (a.confirm !== true || !importOffer || a.dir !== importOffer.dir) return json(res, 400, { error: 'confirm', message: 'Cauta intai kitul vechi si confirma folderul.' });

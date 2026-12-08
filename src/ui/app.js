@@ -63,8 +63,19 @@
         '<div class="row" style="margin-top:12px"><button class="btn white big" data-fix="' + f.fix[0] + '">' + esc(f.fix[1]) + '</button>' + (f.fix[0] !== 'go:support' ? '<button class="btn grey" data-go="support">Raport suport</button>' : '') + '<button class="btn grey" data-act="dismiss">Închide</button></div>' +
         '<p style="font-size:16px">Dacă nu reușești: apasă „Raport suport” și trimite fișierul lui George.</p>' + log + '</div>';
     }
+    // Alexandru §3: save #qtext value before innerHTML wipes it, restore after
+    var oldInput = $('#qtext');
+    var savedValue = oldInput ? oldInput.value : '';
+    var hadFocus = oldInput && document.activeElement === oldInput;
+    
     el.innerHTML = h; var lg = $('#log'); if (lg) lg.scrollTop = lg.scrollHeight;
-    var qi = $('#qtext'); if (qi && !qi.dataset.f) { qi.dataset.f = 1; qi.focus(); }
+    
+    // Alexandru §3: restore typed text after re-render
+    var qi = $('#qtext');
+    if (qi) {
+      if (savedValue) qi.value = savedValue;
+      if (hadFocus || !qi.dataset.f) { qi.dataset.f = 1; qi.focus(); }
+    }
   }
   function lastMsg(dark) {
     var m = S.lines.filter(function (l) { return /EROARE|OPRIT|ATENTIE|nu a|Nu am|STOP/i.test(l); }).slice(-3).join('\n');
