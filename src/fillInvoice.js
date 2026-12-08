@@ -1237,31 +1237,41 @@ async function run(profile, opts = {}) {
       .done(r => res((r.addresses || []).filter(a => a.locationId === gln && !a.isDeleted))).fail(() => res([]))), [cfg.smartbill?.carrefourClientId || Number(((fs.existsSync(disc) ? JSON.parse(fs.readFileSync(disc, 'utf8')).carrefourClients : [])[0] || {}).raw?.col7) || 0, order.store.gln]).catch(() => []);
     result.knownAddresses = known.map(a => ({ id: a.id, description: a.description, locationId: a.locationId }));
     
-    // Alexandru §2: if client has no addresses, input is hidden and only "+ Adauga adresa de livrare" link shows
+    // R7: Alexandru §2 fix - if client has no addresses, input is hidden
     const addressInput = page.locator('#client_delivery_address_input');
     const inputVisible = await addressInput.isVisible().catch(() => false);
+    
+    // R7: if input hidden but addresses exist, don't click hidden input
     if (!inputVisible && known.length === 0) {
       // No addresses exist: click the link to open add-address modal
       log('[Alexandru] Client has no delivery addresses, clicking add link...');
-      const addLink = page.locator('a, button, span, label').filter({ hasText: /Adauga adresa de livrare/i }).first();
-      if (await addLink.count() === 0) {
-        // Link not found: dump HTML for diagnosis
+      
+      try {
+        // R7: :visible filter, exclude modal title (.modal-title), prefer a/button
+        const addLink = page.locator('a:visible, button:visible').filter({ hasText: /Adauga adresa de livrare/i }).first();
+        
+        if (await addLink.count() === 0) {
+          throw new Error('Link not found');
+        }
+        
+        await addLink.click({ timeout: 10000 });
+        await page.waitForSelector('.modal:visible #mida-name', { state: 'visible', timeout: 5000 });
+      } catch (linkErr) {
+        // R7: Dump HTML on ANY failure (not just missing link)
         const clientHtml = await page.evaluate(() => {
           const el = document.querySelector('#client_name');
           return el?.closest('.row, .form-group, .panel-body')?.outerHTML || document.body.innerHTML.slice(0, 5000);
         }).catch(() => '<failed to capture>');
-        const dumpPath = path.join(outDir, '98-adresa-blocat.html');
+        const dumpPath = path.join(out, '98-adresa-blocat.html');
         fs.writeFileSync(dumpPath, clientHtml, 'utf8');
         throw Object.assign(new Error(
-          `Clientul nu are adrese de livrare si nu gasesc link-ul de adaugare. ` +
+          `Clientul nu are adrese de livrare si nu pot deschide dialogul de adaugare (${linkErr.message}). ` +
           `Verifica clientul CARREFOUR ROMANIA SA in SmartBill (Nomenclatoare > Clienti) si ` +
           `adauga manual o adresa de livrare. HTML salvat in ${dumpPath}`
         ), { code: 'NEEDS_HUMAN' });
       }
-      await addLink.click({ timeout: 10000 });
-      await page.waitForSelector('.modal:visible #mida-name', { state: 'visible', timeout: 5000 });
-      // Modal opened, will continue with addDeliveryAddress path below
-    } else {
+    } else if (inputVisible) {
+      // R7: Only click if visible (not hidden even when addresses exist)
       await addressInput.click(); await page.waitForTimeout(1500);
     }
     // Alexandru: if modal already opened (no-address case), skip autocomplete search

@@ -534,9 +534,10 @@ async function createProduct(page, guard, plan, { log = () => {} } = {}) {
     
     const json = await resp.json().catch(() => null);
     if (json && json.successfully === false) {
-      // Alexandru §4: make same-name rejection clear (SmartBill may refuse duplicate product names)
+      // R7: Alexandru §4 fix - tighter regex for duplicate name detection
       const msg = json.message || json.error || JSON.stringify(json);
-      if (/nume|name|deja|exista|duplicat/i.test(msg)) {
+      // Match specific duplicate/exists patterns, not just any mention of "name"
+      if (/(nume|name).*(deja|exista|duplicat)|duplicat.*(nume|name)|(produs|product).*(exista|exist)/i.test(msg)) {
         throw Object.assign(new Error(
           `SmartBill refuza produsul "${plan.Denumire}" (posibil: exista deja un produs cu acelasi nume). ` +
           `Verifica Nomenclatoare > Produse in SmartBill. Detalii: ${msg}`
