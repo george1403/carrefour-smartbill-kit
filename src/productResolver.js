@@ -379,6 +379,202 @@ function planAutoCreate(line, profile, log = () => {}) {
   return plan;
 }
 
+/**
+ * Create a product in SmartBill nomenclator via web UI.
+ * Navigates to Nomenclatoare > Produse > Adauga, fills form, saves.
+ * Returns { created: true, productId } or throws.
+ */
+async function createProduct(page, guard, plan, { log = () => {} } = {}) {
+  const BASE = 'https://cloud.smartbill.ro';
+  const dismissCookies = async () => {
+    const b = await page.locator('#onetrust-accept-btn-handler').first();
+    if (await b.isVisible().catch(() => false)) await b.click().catch(() => {});
+  };
+  
+  log(`[createProduct] Creating: ${plan.Denumire}`);
+  
+  // Navigate to products page
+  await page.goto(`${BASE}/nomenclator/produse/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForTimeout(3000);
+  await dismissCookies();
+  
+  // Click "Adauga produs"
+  const addBtn = page.locator('a.btn, button').filter({ hasText: /Adauga produs/i }).first();
+  await addBtn.click({ timeout: 10000 });
+  await page.waitForTimeout(2000);
+  
+  // Wait for form modal/page
+  await page.waitForSelector('input[name="name"], #product_name, #name', { timeout: 10000 });
+  
+  // Fill form fields - try multiple possible selectors
+  const fillField = async (selectors, value) => {
+    for (const sel of selectors) {
+      const el = page.locator(sel).first();
+      if (await el.count() > 0 && await el.isVisible().catch(() => false)) {
+        await el.fill(String(value || ''));
+        return;
+      }
+    }
+    log(`[createProduct] Warning: could not find field for ${selectors[0]}`);
+  };
+  
+  await fillField(['input[name="name"]', '#product_name', '#name'], plan.Denumire);
+  await fillField(['input[name="code"]', '#product_code', '#code'], plan.Cod);
+  await fillField(['textarea[name="description"]', '#product_description', '#description'], plan.Descriere);
+  
+  // Unit: try to select from dropdown
+  const unitSel = page.locator('select[name="measuring_unit"], #measuring_unit').first();
+  if (await unitSel.count() > 0) {
+    await unitSel.selectOption({ label: plan['U.M.'] }).catch(async () => {
+      // Fallback: select by value
+      await unitSel.selectOption({ value: plan['U.M.'] }).catch(() => {
+        log(`[createProduct] Warning: could not select unit ${plan['U.M.']}`);
+      });
+    });
+  }
+  
+  // VAT: fill or select
+  await fillField(['input[name="vat"]', '#vat', 'select[name="vat"]'], String(plan['Cota TVA']).replace('%', ''));
+  
+  // Price
+  await fillField(['input[name="price"]', '#price'], plan.Pret);
+  
+  // Currency: try to select RON
+  const currencySel = page.locator('select[name="currency"], #currency').first();
+  if (await currencySel.count() > 0) {
+    await currencySel.selectOption({ label: 'RON' }).catch(() => {});
+  }
+  
+  // Product type: usually defaults to "Produs"
+  
+  // Save - scope guard to product save endpoint
+  guard.writeRe = /^\/nomenclator\/produse\/(add|save|create)\/?$/i;
+  
+  const saveBtn = page.locator('button, a.btn').filter({ hasText: /Salveaza|Save/i }).first();
+  await saveBtn.click({ timeout: 10000 });
+  await page.waitForTimeout(3000);
+  
+  guard.writeRe = null;
+  
+  log(`[createProduct] Save clicked for: ${plan.Denumire}`);
+  
+  return { created: true };
+}
+
+/**
+ * Fix existing product: set Cod=EAN if Cod empty, Descriere=CF code if Descriere empty.
+ * Never overwrites non-empty values.
+ */
+async function fixProduct(page, guard, productId, fixes, { log = () => {} } = {}) {
+  const BASE = 'https://cloud.smartbill.ro';
+  const dismissCookies = async () => {
+    const b = await page.locator('#onetrust-accept-btn-handler').first();
+    if (await b.isVisible().catch(() => false)) await b.click().catch(() => {});
+  };
+  
+  log(`[fixProduct] Fixing product ${productId}: ${fixes.length} changes`);
+  
+  // Navigate to edit product page
+  await page.goto(`${BASE}/nomenclator/produse/edit/${productId}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForTimeout(3000);
+  await dismissCookies();
+  
+  // Wait for form
+  await page.waitForSelector('input[name="name"], #product_name, #name', { timeout: 10000 });
+  
+  // Apply fixes
+  for (const fix of fixes) {
+    if (fix.field === 'Cod') {
+      const selectors = ['input[name="code"]', '#product_code', '#code'];
+      for (const sel of selectors) {
+        const el = page.locator(sel).first();
+        if (await el.count() > 0 && await el.isVisible().catch(() => false)) {
+          const current = await el.inputValue();
+          if (!current || !current.trim()) {
+            await el.fill(fix.to);
+            log(`[fixProduct] Set Cod=${fix.to}`);
+          } else {
+            log(`[fixProduct] Cod already set to "${current}", not overwriting`);
+          }
+          break;
+        }
+      }
+    } else if (fix.field === 'Descriere') {
+      const selectors = ['textarea[name="description"]', '#product_description', '#description'];
+      for (const sel of selectors) {
+        const el = page.locator(sel).first();
+        if (await el.count() > 0 && await el.isVisible().catch(() => false)) {
+          const current = await el.inputValue();
+          if (!current || !current.trim()) {
+            await el.fill(fix.to);
+            log(`[fixProduct] Set Descriere=${fix.to}`);
+          } else {
+            log(`[fixProduct] Descriere already set to "${current}", not overwriting`);
+          }
+          break;
+        }
+      }
+    }
+  }
+  
+  // Save - scope guard to product save endpoint
+  guard.writeRe = /^\/nomenclator\/produse\/(edit|save|update)\/\d+\/?$/i;
+  
+  const saveBtn = page.locator('button, a.btn').filter({ hasText: /Salveaza|Save/i }).first();
+  await saveBtn.click({ timeout: 10000 });
+  await page.waitForTimeout(3000);
+  
+  guard.writeRe = null;
+  
+  log(`[fixProduct] Save clicked for product ${productId}`);
+  
+  return { fixed: true, productId, fixes };
+}
+
+/**
+ * Re-read product list and verify exactly one match by EAN.
+ * Returns the matched product or throws if 0 or >1 found.
+ */
+async function verifyProductCreated(page, line, { log = () => {} } = {}) {
+  const BASE = 'https://cloud.smartbill.ro';
+  
+  log(`[verifyProductCreated] Re-reading products to verify: ${line.name}`);
+  
+  // Re-read the product list
+  const { readList, rowsToObjects } = require('./discoverSmartbill');
+  const prod = await readList(page, '/nomenclator/produse/', '/nomenclator/produse/ajax/', { length: 2000 });
+  const products = rowsToObjects(prod);
+  
+  // Normalize and match by EAN
+  const catalog = normalizeCatalog(products, log);
+  const lineGtin = gtin(line.ean);
+  
+  if (!lineGtin) {
+    throw new Error(`[verifyProductCreated] Cannot verify: line has no valid EAN (${line.ean})`);
+  }
+  
+  const matches = catalog.filter(p => p.codes.some(c => c.gtin === lineGtin));
+  
+  if (matches.length === 0) {
+    throw Object.assign(
+      new Error(`[verifyProductCreated] STOP: Re-read found 0 products matching EAN ${line.ean} for "${line.name}". Create may have failed.`),
+      { code: 'NEEDS_HUMAN' }
+    );
+  }
+  
+  if (matches.length > 1) {
+    const ids = matches.map(p => `${p.id} ${p.name}`).join(', ');
+    throw Object.assign(
+      new Error(`[verifyProductCreated] STOP: Re-read found ${matches.length} products matching EAN ${line.ean}: ${ids}. Duplicates exist.`),
+      { code: 'NEEDS_HUMAN' }
+    );
+  }
+  
+  log(`[verifyProductCreated] ✓ Verified: exactly 1 product found (ID ${matches[0].id})`);
+  
+  return matches[0];
+}
+
 module.exports = {
   gtin,
   normalizeCatalog,
@@ -386,6 +582,9 @@ module.exports = {
   resolveDuplicates,
   proposeFix,
   planAutoCreate,
+  createProduct,
+  fixProduct,
+  verifyProductCreated,
   normalizeUnit,
   isCodeLike,
 };

@@ -986,7 +986,73 @@ async function run(profile, opts = {}) {
       plan.lines.push({ ...l, smartbill: null, freeText: true, _sgrService: isSgrDepositLine(l) });
       continue;
     }
-    // catalog mode: normal product matching
+    
+    // v0.2.2: 'resolve' mode - EAN/code-only matching, auto-create missing
+    if (productMode === 'resolve') {
+      const result = matchProductResolver(l, catalogNormalized, pinned, log);
+      
+      // SGR must resolve to existing services
+      if (isSgrDepositLine(l)) {
+        if (result.match === 'missing' || result.match === 'conflict') {
+          throw Object.assign(new Error(
+            `Linia SGR "${l.name}" (EAN ${l.ean}): trebuie serviciul existent „Garantie SGR Plastic" (cod SGR plastic) sau „Garantie SGR Sticla" (cod SGR sticla). Nu creez produs nou.`
+          ), { code: 'NEEDS_HUMAN' });
+        }
+        const code = String(result.chosen?.codes?.[0]?.raw || '').trim();
+        if (!/^SGR\b/i.test(code)) {
+          throw Object.assign(new Error(
+            `Linia SGR "${l.name}": gasit produs ${result.chosen.id} dar codul "${code}" nu e SGR. Verifica nomenclatorul.`
+          ), { code: 'NEEDS_HUMAN' });
+        }
+      }
+      
+      // Handle missing products
+      if (result.match === 'missing') {
+        const autoCreate = cfg.smartbill?.nomenclatorAutoCreate !== false;
+        if (!autoCreate) {
+          throw Object.assign(new Error(
+            `Produsul "${l.name}" (EAN ${l.ean}, cod Carrefour ${l.carrefourCode || '-'}) nu exista in SmartBill. ` +
+            `Adauga-l manual in Nomenclatoare > Produse sau seteaza nomenclatorAutoCreate=true.`
+          ), { code: 'NEEDS_HUMAN' });
+        }
+        // Mark for auto-create (will be created before filling)
+        plan.lines.push({ ...l, smartbill: null, needsCreate: true, _sgrService: isSgrDepositLine(l) });
+        continue;
+      }
+      
+      // Handle conflicts
+      if (result.match === 'conflict') {
+        const ids = result.candidates.map(p => `${p.id} ${p.name} (${p.codes.map(c => c.raw).join(', ')})`);
+        throw Object.assign(new Error(
+          `Produsul "${l.name}" (EAN ${l.ean}) se potriveste cu ${result.candidates.length} produse din SmartBill: ${ids.join('; ')}. ` +
+          `Rezolva duplicatele (atribute diferite) sau sterge produsele gresite.`
+        ), { code: 'NEEDS_HUMAN' });
+      }
+      
+      // Success: map normalized product back to old format for compatibility
+      const chosen = result.chosen;
+      const smartbillMatch = {
+        id: chosen.id,
+        name: chosen.name,
+        code: chosen.codes.find(c => c.col.match(/^Cod/i))?.raw || chosen.codes[0]?.raw || null,
+        Denumire: chosen.name,
+        Cod: chosen.codes.find(c => c.col.match(/^Cod/i))?.raw || chosen.codes[0]?.raw || null,
+        how: result.match,
+      };
+      
+      // Check if product needs fixes
+      const { proposeFix } = require('./productResolver');
+      const proposedFixes = proposeFix(chosen, l, log);
+      
+      if (proposedFixes && proposedFixes.fixes.length > 0) {
+        plan.lines.push({ ...l, smartbill: smartbillMatch, _pickedExisting: true, _sgrService: isSgrDepositLine(l), needsFix: true, proposedFixes: proposedFixes.fixes });
+      } else {
+        plan.lines.push({ ...l, smartbill: smartbillMatch, _pickedExisting: true, _sgrService: isSgrDepositLine(l) });
+      }
+      continue;
+    }
+    
+    // catalog mode: normal product matching (legacy for delios/pure-therapy)
     let m = matchLine(l, products, pinned);
     // SGR must resolve to existing services SGR plastic / SGR sticla — never invent a new GARANTIE line
     if (isSgrDepositLine(l)) {
@@ -1018,6 +1084,55 @@ async function run(profile, opts = {}) {
     throw Object.assign(new Error(`Comanda ${order.orderNo} are produse care nu sunt in lista SmartBill: ${plan.lines.filter(l => l.freeText).map(l => `"${l.name}" (EAN ${l.ean || '-'})`).join(', ')}. Nu emit factura automat. Adauga produsul in SmartBill (Nomenclatoare > Produse) cu acelasi cod EAN, sau fa o ciorna (optiunea 2) si verific-o.`), { code: 'NEEDS_HUMAN' });
   wf(path.join(out, 'plan.json'), JSON.stringify(plan, null, 2));
   log(`Plan: comanda ${order.orderNo}, magazin ${order.store.name} GLN ${order.store.gln}, ${plan.lines.length} linii, serie ${plan.series}, aviz ${plan.despatchId}`);
+  
+  // v0.2.2: Execute nomenclator changes (create/fix) before opening SmartBill invoice form
+  const nomenclatorChanges = { created: [], fixed: [] };
+  if (productMode === 'resolve' && !opts.planOnly && (plan.lines.some(l => l.needsCreate) || plan.lines.some(l => l.needsFix))) {
+    log('Opening SmartBill session for nomenclator changes...');
+    const s = await openSession({ profile, headless: !headed, log });
+    const page = s.page;
+    
+    try {
+      // Create missing products
+      const toCreate = plan.lines.filter(l => l.needsCreate);
+      for (const line of toCreate) {
+        log(`Creating product: ${line.name} (EAN ${line.ean})`);
+        const createPlan = require('./productResolver').planAutoCreate(line, profile, log);
+        await require('./productResolver').createProduct(page, s.guard, createPlan, { log });
+        
+        // Verify exactly one match
+        const verified = await require('./productResolver').verifyProductCreated(page, line, { log });
+        nomenclatorChanges.created.push({ line: line.name, ean: line.ean, productId: verified.id, name: verified.name });
+        
+        // Update plan line with matched product
+        line.smartbill = { id: verified.id, name: verified.name, code: verified.codes[0]?.raw || null, how: 'autoCreated' };
+        line.needsCreate = false;
+        line._pickedExisting = true;
+      }
+      
+      // Fix existing products
+      const toFix = plan.lines.filter(l => l.needsFix);
+      for (const line of toFix) {
+        const fixes = line.proposedFixes;
+        if (fixes && fixes.length > 0) {
+          log(`Fixing product ${line.smartbill.id}: ${fixes.map(f => `${f.field}=${f.to}`).join(', ')}`);
+          await require('./productResolver').fixProduct(page, s.guard, line.smartbill.id, fixes, { log });
+          
+          // Verify still matches
+          const verified = await require('./productResolver').verifyProductCreated(page, line, { log });
+          nomenclatorChanges.fixed.push({ productId: line.smartbill.id, fixes, verifiedId: verified.id });
+          
+          line.needsFix = false;
+        }
+      }
+      
+      // Update plan.json with nomenclator changes
+      wf(path.join(out, 'plan.json'), JSON.stringify({ ...plan, nomenclatorChanges }, null, 2));
+      
+    } finally {
+      await s.browser.close().catch(() => {});
+    }
+  }
 
   const s = await openSession({ profile, headless: !headed, log });
   const page = s.page; page.__guard = s.guard; const shot = async n => { const f = path.join(out, `${n}.png`); await page.screenshot({ path: f, fullPage: true }); return f; };
